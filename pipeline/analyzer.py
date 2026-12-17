@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 @dataclass(frozen=True)
@@ -34,65 +34,78 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
     max_dim = max(w, h)
 
     probe = rgb.copy()
-    probe.thumbnail((256, 256), resample=Image.Resampling.NEAREST)
-    arr = np.asarray(probe, dtype=np.int16)
+    probe.thumbnail((256, 256), resample=Image.Resampling.BILINEAR)
+    # Lightly suppress JPEG block noise before measuring true structural complexity
+    probe_smooth = probe.filter(ImageFilter.MedianFilter(size=3))
+    arr = np.asarray(probe_smooth, dtype=np.int16)
 
     dx = np.abs(arr[:, 1:, :] - arr[:, :-1, :]).max(axis=2)
     dy = np.abs(arr[1:, :, :] - arr[:-1, :, :]).max(axis=2)
-    flat_ratio = float((dx <= 4).mean() + (dy <= 4).mean()) * 0.5
+    flat_ratio = float((dx <= 8).mean() + (dy <= 8).mean()) * 0.5
 
-    quant = (arr // 16).reshape(-1, 3)
+    quant = (arr // 24).reshape(-1, 3)
     unique_bins = int(np.unique(quant, axis=0).shape[0])
 
-    if flat_ratio >= 0.80 and unique_bins <= 60:
+    if max_dim < 450:
+        upscale_factor = 4
+    elif max_dim < 700:
+        upscale_factor = 3
+    elif max_dim < 1000:
+        upscale_factor = 2
+    else:
+        upscale_factor = 1
+
+    is_low_res = max_dim < 600
+
+    if flat_ratio >= 0.78 and unique_bins <= 55:
         return ImageProfile(
             kind="logo",
             width=w,
             height=h,
-            upscale_factor=2 if max_dim < 1000 else 1,
-            bilateral_passes=1,
-            sigma_color=0.05,
-            filter_speckle=10,
-            color_precision=6,
-            layer_difference=22,
-            corner_threshold=60,
-            length_threshold=4.5,
+            upscale_factor=upscale_factor,
+            bilateral_passes=2 if is_low_res else 1,
+            sigma_color=0.06 if is_low_res else 0.035,
+            filter_speckle=28 if is_low_res else 10,
+            color_precision=5 if is_low_res else 6,
+            layer_difference=28 if is_low_res else 22,
+            corner_threshold=45,
+            length_threshold=3.0,
             splice_threshold=45,
-            simplify=0.35,
-            max_colors=24,
+            simplify=None,
+            max_colors=16 if is_low_res else 24,
         )
 
-    if flat_ratio >= 0.55 and unique_bins <= 220:
+    if flat_ratio >= 0.50 and unique_bins <= 180:
         return ImageProfile(
             kind="illustration",
             width=w,
             height=h,
-            upscale_factor=2 if max_dim < 1000 else 1,
-            bilateral_passes=1,
-            sigma_color=0.04,
-            filter_speckle=8,
-            color_precision=6,
-            layer_difference=20,
-            corner_threshold=60,
-            length_threshold=4.5,
+            upscale_factor=upscale_factor,
+            bilateral_passes=2 if is_low_res else 1,
+            sigma_color=0.06 if is_low_res else 0.035,
+            filter_speckle=24 if is_low_res else 8,
+            color_precision=5 if is_low_res else 6,
+            layer_difference=28 if is_low_res else 20,
+            corner_threshold=45,
+            length_threshold=3.0,
             splice_threshold=45,
-            simplify=0.3,
-            max_colors=32,
+            simplify=None,
+            max_colors=20 if is_low_res else 32,
         )
 
     return ImageProfile(
         kind="artwork",
         width=w,
         height=h,
-        upscale_factor=1,
+        upscale_factor=min(2, upscale_factor),
         bilateral_passes=1,
         sigma_color=0.04,
-        filter_speckle=4,
-        color_precision=7,
-        layer_difference=14,
-        corner_threshold=60,
-        length_threshold=4.0,
+        filter_speckle=6,
+        color_precision=6,
+        layer_difference=16,
+        corner_threshold=50,
+        length_threshold=3.5,
         splice_threshold=45,
         simplify=None,
-        max_colors=64,
+        max_colors=48,
     )

@@ -85,7 +85,7 @@ def _clean_isolated_pixels(tensor: torch.Tensor) -> torch.Tensor:
     cardinals = torch.stack([up, down, left, right], dim=2)
     min_dist = ((cardinals - tensor.unsqueeze(2)) ** 2).sum(dim=1).min(dim=1, keepdim=True).values
     median_val = cardinals.median(dim=2).values
-    return torch.where(min_dist > 0.04, median_val, tensor)
+    return torch.where(min_dist > 0.06, median_val, tensor)
 
 
 def preprocess_with_vision_ai(
@@ -94,13 +94,20 @@ def preprocess_with_vision_ai(
     profile: ImageProfile,
 ) -> tuple[Image.Image, str]:
     """Run adaptive upscaling + PyTorch denoising, edge-snap, and alpha preservation."""
+    is_low_res = max(rgb.size) < 600
+    resample_mode = Image.Resampling.BICUBIC if is_low_res else Image.Resampling.LANCZOS
+
     scale = min(float(profile.upscale_factor), 2048.0 / max(rgb.size))
     target_w = max(1, round(rgb.width * scale))
     target_h = max(1, round(rgb.height * scale))
     if target_w != rgb.width or target_h != rgb.height:
-        rgb = rgb.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
+        rgb = rgb.resize((target_w, target_h), resample=resample_mode)
         if alpha is not None:
-            alpha = alpha.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
+            alpha = alpha.resize((target_w, target_h), resample=resample_mode)
+
+    if is_low_res:
+        # Clean wavy JPEG mosquito ringing on upscaled low-res images without touching high-res PNGs
+        rgb = rgb.filter(ImageFilter.MedianFilter(size=3))
 
     img_np = np.array(rgb, dtype=np.uint8, copy=True)
     device = _select_compute_device()
