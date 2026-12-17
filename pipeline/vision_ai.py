@@ -121,8 +121,6 @@ def preprocess_with_vision_ai(
         tensor.squeeze(0).permute(1, 2, 0).clamp(0.0, 1.0).cpu() * 255.0
     ).round().byte().numpy()
     cleaned_rgb = Image.fromarray(out_np, mode="RGB")
-    if profile.upscale_factor >= 2:
-        cleaned_rgb = cleaned_rgb.filter(ImageFilter.MedianFilter(size=3))
 
     if alpha is not None:
         # Threshold upscaled alpha cleanly so transparent edges have no white fringe

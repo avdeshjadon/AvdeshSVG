@@ -371,10 +371,7 @@ def polish_svg(svg: str, width: int, height: int) -> tuple[str, list[str], int]:
             if primitive is not None:
                 return primitive
 
-        smoothed_d = "".join(_fit_smooth_subpath(pts, closed, dp_epsilon) for pts, closed in subpaths)
-        if not smoothed_d:
-            return ""
-        return tag_str[: d_match.start(1)] + smoothed_d + tag_str[d_match.end(1) :]
+        return tag_str
 
     svg = PATH_TAG_PATTERN.sub(_refine_path, svg)
     svg = re.sub(r"\n{2,}", "\n", svg)
