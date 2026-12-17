@@ -19,6 +19,7 @@ from safetensors import safe_open
 from safetensors.torch import load_file
 from transformers import AutoModel, AutoTokenizer, TextIteratorStreamer
 
+from hybrid_vectorizer import flatten_alpha, hybrid_vectorize
 from setup_weights import DEFAULT_TARGET_DIR, REQUIRED_CONFIG_FILES
 
 # PyTorch >=2.16 removed torch.jit.script, which deepencoder.py uses as a decorator.
@@ -39,16 +40,6 @@ def detect_device_and_dtype() -> tuple[torch.device, torch.dtype]:
     if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
         return torch.device("mps"), torch.float16
     return torch.device("cpu"), torch.float32
-
-
-def flatten_alpha(image: Image.Image) -> Image.Image:
-    """Composite transparent images onto a solid white RGB background."""
-    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
-        return image.convert("RGB")
-    rgba = image.convert("RGBA")
-    white = Image.new("RGB", rgba.size, (255, 255, 255))
-    white.paste(rgba, mask=rgba.getchannel("A"))
-    return white
 
 
 def prepare_image(image_bytes: bytes, target_size: int = 2048) -> Image.Image:
@@ -104,6 +95,11 @@ def build_partial_svg(raw_text: str) -> tuple[str | None, int]:
 
     elem_count = len(re.findall(r"<(path|circle|rect|ellipse|polygon|polyline|line|text)\b", safe, re.IGNORECASE))
     return safe, elem_count
+
+
+def fast_vectorize(image_bytes: bytes, preset: str = "illustration") -> dict[str, Any]:
+    """Delegate to the 5-stage Hybrid Vectorizer.AI-style pipeline."""
+    return hybrid_vectorize(image_bytes, preset=preset)
 
 
 @contextlib.contextmanager

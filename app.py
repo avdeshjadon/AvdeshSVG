@@ -10,10 +10,10 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
-from converter import UnlimitedSVGConverter
+from converter import UnlimitedSVGConverter, fast_vectorize
 from setup_weights import DEFAULT_TARGET_DIR, WeightsReport, discover_and_organize_weights, print_report
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -329,6 +329,59 @@ HTML_PAGE = r"""<!DOCTYPE html>
       color: var(--muted);
       font-weight: 600;
     }
+
+    .mode-switch {
+      display: inline-flex;
+      border: var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: var(--shadow-sm);
+      background: var(--card);
+    }
+
+    .mode-btn {
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      background: transparent;
+    }
+
+    .mode-btn + .mode-btn { border-left: var(--border); }
+    .mode-btn.active { background: var(--mint); }
+    .mode-btn:hover:not(:disabled) { transform: none; box-shadow: none; }
+
+    .preset-select {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--ink);
+      background: var(--lavender);
+      border: var(--border);
+      border-radius: 12px;
+      padding: 7px 10px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+    }
+
+    .palette-bar {
+      display: none;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding-top: 4px;
+    }
+
+    .palette-bar.visible { display: flex; }
+
+    .swatch {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      border: 1.5px solid var(--ink);
+      box-shadow: 1px 1px 0px var(--ink);
+    }
   </style>
 </head>
 <body>
@@ -352,10 +405,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
       </div>
 
       <div class="toolbar">
-        <span id="statusPill" class="pill mint">
-          <span class="dot"></span>
-          <span id="statusText">Checking local weights…</span>
-        </span>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+          <span id="statusPill" class="pill mint">
+            <span class="dot"></span>
+            <span id="statusText">Checking local weights…</span>
+          </span>
+
+          <div class="mode-switch" role="group" aria-label="Conversion Engine">
+            <button type="button" id="modeInstantBtn" class="mode-btn active">Instant (&lt;2s)</button>
+            <button type="button" id="modeAiBtn" class="mode-btn">AI Live (Unlimited-SVG)</button>
+          </div>
+
+          <select id="presetSelect" class="preset-select" aria-label="Vectorizer Preset">
+            <option value="illustration">Illustration (Crisp)</option>
+            <option value="logo">Logo / Flat Icon</option>
+            <option value="photo">Detailed Photo</option>
+          </select>
+        </div>
 
         <div class="actions">
           <button id="convertBtn" class="btn-primary" disabled>Convert to SVG</button>
@@ -392,6 +458,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
           <div id="svgRender" style="width:100%;height:100%;display:none;align-items:center;justify-content:center;"></div>
           <pre id="svgCode" class="svg-code"></pre>
         </div>
+        <div id="paletteBar" class="palette-bar"></div>
       </div>
     </section>
   </main>
@@ -409,6 +476,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const copyBtn = document.getElementById("copyBtn");
     const resetBtn = document.getElementById("resetBtn");
     const toggleCodeBtn = document.getElementById("toggleCodeBtn");
+    const modeInstantBtn = document.getElementById("modeInstantBtn");
+    const modeAiBtn = document.getElementById("modeAiBtn");
+    const presetSelect = document.getElementById("presetSelect");
+    const paletteBar = document.getElementById("paletteBar");
 
     const rasterStage = document.getElementById("rasterStage");
     const rasterMeta = document.getElementById("rasterMeta");
@@ -421,6 +492,32 @@ HTML_PAGE = r"""<!DOCTYPE html>
     let currentSvg = "";
     let showingCode = false;
     let objectUrl = null;
+    let selectedMode = "instant";
+
+    modeInstantBtn.addEventListener("click", () => {
+      selectedMode = "instant";
+      modeInstantBtn.classList.add("active");
+      modeAiBtn.classList.remove("active");
+      presetSelect.style.display = "inline-block";
+    });
+
+    modeAiBtn.addEventListener("click", () => {
+      selectedMode = "ai";
+      modeAiBtn.classList.add("active");
+      modeInstantBtn.classList.remove("active");
+      presetSelect.style.display = "none";
+    });
+
+    function renderPalette(colors) {
+      if (!colors || !colors.length) {
+        paletteBar.innerHTML = "";
+        paletteBar.classList.remove("visible");
+        return;
+      }
+      paletteBar.innerHTML = `<span class="meta-line" style="margin-right:4px;">Palette (${colors.length}):</span>` +
+        colors.map(c => `<span class="swatch" style="background:${c}" title="${c}"></span>`).join("");
+      paletteBar.classList.add("visible");
+    }
 
     function setStatus(label, tone = "mint") {
       statusText.textContent = label;
@@ -500,6 +597,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
       const form = new FormData();
       form.append("file", selectedFile);
+      form.append("mode", selectedMode);
+      form.append("preset", presetSelect.value);
+      renderPalette([]);
 
       try {
         const res = await fetch("/api/convert/stream", { method: "POST", body: form });
@@ -550,6 +650,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               downloadBtn.disabled = false;
               copyBtn.disabled = false;
               svgMeta.textContent = `${evt.elapsed_seconds}s · ${evt.device} (${evt.dtype})`;
+              renderPalette(evt.palette || []);
               setStatus("Model Ready", "mint");
             } else if (evt.type === "error") {
               throw new Error(evt.detail || "Conversion failed.");
@@ -614,6 +715,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       svgCode.style.display = "none";
       toggleCodeBtn.disabled = true;
       toggleCodeBtn.textContent = "View Code";
+      renderPalette([]);
       convertBtn.disabled = true;
       downloadBtn.disabled = true;
       copyBtn.disabled = true;
@@ -654,7 +756,11 @@ async def status() -> JSONResponse:
 
 
 @app.post("/api/convert")
-async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
+async def convert_image(
+    file: UploadFile = File(...),
+    mode: str = Form("instant"),
+    preset: str = Form("illustration"),
+) -> JSONResponse:
     filename = file.filename or ""
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -667,9 +773,12 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    conv = get_converter()
     try:
-        result = await asyncio.to_thread(conv.convert, raw_bytes)
+        if mode == "instant":
+            result = await asyncio.to_thread(fast_vectorize, raw_bytes, preset)
+        else:
+            conv = get_converter()
+            result = await asyncio.to_thread(conv.convert, raw_bytes)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -679,7 +788,11 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
 
 
 @app.post("/api/convert/stream")
-async def convert_image_stream(file: UploadFile = File(...)) -> StreamingResponse:
+async def convert_image_stream(
+    file: UploadFile = File(...),
+    mode: str = Form("instant"),
+    preset: str = Form("illustration"),
+) -> StreamingResponse:
     filename = file.filename or ""
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -691,6 +804,17 @@ async def convert_image_stream(file: UploadFile = File(...)) -> StreamingRespons
     raw_bytes = await file.read()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+    if mode == "instant":
+        async def _instant_generator():
+            try:
+                yield json.dumps({"type": "status", "stage": "generating", "message": f"Vectorizing ({preset})…"}) + "\n"
+                result = await asyncio.to_thread(fast_vectorize, raw_bytes, preset)
+                yield json.dumps({"type": "done", **result}) + "\n"
+            except Exception as exc:
+                yield json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
+
+        return StreamingResponse(_instant_generator(), media_type="application/x-ndjson")
 
     conv = get_converter()
     loop = asyncio.get_running_loop()
