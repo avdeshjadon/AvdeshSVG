@@ -1,4 +1,4 @@
-"""Minimal local web application for raster-to-SVG conversion using baidu/Unlimited-SVG."""
+"""Unified local web studio for Vectorizer.AI-style hybrid raster-to-SVG conversion."""
 
 from __future__ import annotations
 
@@ -10,37 +10,26 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
-from converter import UnlimitedSVGConverter, fast_vectorize
-from setup_weights import DEFAULT_TARGET_DIR, WeightsReport, discover_and_organize_weights, print_report
+from pipeline import VectorizePipeline
+from setup_weights import WeightsReport, discover_and_organize_weights, print_report
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
-app = FastAPI(title="Unlimited-SVG Local Studio", version="1.0.0")
+app = FastAPI(title="AvdeshSVG · Hybrid Vectorizer", version="2.0.0")
 
 _weights_report: WeightsReport | None = None
-_converter: UnlimitedSVGConverter | None = None
+_pipeline: VectorizePipeline | None = None
 
 
-def get_converter() -> UnlimitedSVGConverter:
-    global _converter
-    if _converter is None:
-        _converter = UnlimitedSVGConverter(model_dir=DEFAULT_TARGET_DIR)
-    return _converter
-
-
-def _status_badge_text(report: WeightsReport, converter: UnlimitedSVGConverter) -> tuple[str, str]:
-    """Return (label, tone) for the UI status pill."""
-    if report.status == "missing_files":
-        return "Missing Config/Tokenizer", "warn"
-    if converter.is_loaded:
-        return "Model Ready", "mint"
-    if report.status == "moved_and_ready":
-        return "Weights Found & Moved", "yellow"
-    return "Model Ready (Lazy)", "mint"
+def get_pipeline() -> VectorizePipeline:
+    global _pipeline
+    if _pipeline is None:
+        _pipeline = VectorizePipeline()
+    return _pipeline
 
 
 HTML_PAGE = r"""<!DOCTYPE html>
@@ -48,7 +37,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Unlimited-SVG · Local Raster to SVG</title>
+  <title>AvdeshSVG · Hybrid Vectorizer</title>
   <style>
     :root {
       --bg: #FDFBF2;
@@ -78,7 +67,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       padding: 32px 20px 48px;
     }
 
-    /* Subtle organic pastel blobs */
     .blob {
       position: fixed;
       border-radius: 50%;
@@ -148,7 +136,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
       margin: 0;
       color: var(--muted);
       font-size: 15px;
-      max-width: 560px;
+      max-width: 580px;
     }
 
     .card {
@@ -330,41 +318,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
       font-weight: 600;
     }
 
-    .mode-switch {
-      display: inline-flex;
-      border: var(--border);
-      border-radius: 14px;
-      overflow: hidden;
-      box-shadow: var(--shadow-sm);
-      background: var(--card);
-    }
-
-    .mode-btn {
-      border: none;
-      border-radius: 0;
-      box-shadow: none;
-      padding: 7px 12px;
-      font-size: 12.5px;
-      background: transparent;
-    }
-
-    .mode-btn + .mode-btn { border-left: var(--border); }
-    .mode-btn.active { background: var(--mint); }
-    .mode-btn:hover:not(:disabled) { transform: none; box-shadow: none; }
-
-    .preset-select {
-      font-family: inherit;
-      font-size: 12.5px;
-      font-weight: 700;
-      color: var(--ink);
-      background: var(--lavender);
-      border: var(--border);
-      border-radius: 12px;
-      padding: 7px 10px;
-      box-shadow: var(--shadow-sm);
-      cursor: pointer;
-    }
-
     .palette-bar {
       display: none;
       flex-wrap: wrap;
@@ -392,36 +345,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
 
   <main class="container">
     <header>
-      <span class="pill">baidu/Unlimited-SVG · Offline Local Studio</span>
+      <span class="pill">AvdeshSVG · Hybrid AI + Rust Spline Engine</span>
       <h1>Raster to Clean SVG</h1>
-      <p class="subtitle">Drop a PNG, JPG, or WebP image below to vectorize it locally using your downloaded weights.</p>
+      <p class="subtitle">Drop a PNG, JPG, or WebP image. The hybrid pipeline automatically cleans edges, preserves exact colors, and fits crisp Bezier curves.</p>
     </header>
 
     <section class="card">
       <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload raster image">
         <input id="fileInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden />
         <p class="drop-title" id="dropTitle">Drop an image here, or click to browse</p>
-        <p class="drop-hint">Supports PNG, JPG, JPEG, and WebP · Automatically padded to 2048×2048</p>
+        <p class="drop-hint">Supports PNG, JPG, JPEG, and WebP · Automatic hybrid vectorization</p>
       </div>
 
       <div class="toolbar">
-        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-          <span id="statusPill" class="pill mint">
-            <span class="dot"></span>
-            <span id="statusText">Checking local weights…</span>
-          </span>
-
-          <div class="mode-switch" role="group" aria-label="Conversion Engine">
-            <button type="button" id="modeInstantBtn" class="mode-btn active">Instant (&lt;2s)</button>
-            <button type="button" id="modeAiBtn" class="mode-btn">AI Live (Unlimited-SVG)</button>
-          </div>
-
-          <select id="presetSelect" class="preset-select" aria-label="Vectorizer Preset">
-            <option value="illustration">Illustration (Crisp)</option>
-            <option value="logo">Logo / Flat Icon</option>
-            <option value="photo">Detailed Photo</option>
-          </select>
-        </div>
+        <span id="statusPill" class="pill mint">
+          <span class="dot"></span>
+          <span id="statusText">Engine Ready</span>
+        </span>
 
         <div class="actions">
           <button id="convertBtn" class="btn-primary" disabled>Convert to SVG</button>
@@ -476,9 +416,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const copyBtn = document.getElementById("copyBtn");
     const resetBtn = document.getElementById("resetBtn");
     const toggleCodeBtn = document.getElementById("toggleCodeBtn");
-    const modeInstantBtn = document.getElementById("modeInstantBtn");
-    const modeAiBtn = document.getElementById("modeAiBtn");
-    const presetSelect = document.getElementById("presetSelect");
     const paletteBar = document.getElementById("paletteBar");
 
     const rasterStage = document.getElementById("rasterStage");
@@ -492,31 +429,13 @@ HTML_PAGE = r"""<!DOCTYPE html>
     let currentSvg = "";
     let showingCode = false;
     let objectUrl = null;
-    let selectedMode = "instant";
+    let svgObjectUrl = null;
 
-    modeInstantBtn.addEventListener("click", () => {
-      selectedMode = "instant";
-      modeInstantBtn.classList.add("active");
-      modeAiBtn.classList.remove("active");
-      presetSelect.style.display = "inline-block";
-    });
-
-    modeAiBtn.addEventListener("click", () => {
-      selectedMode = "ai";
-      modeAiBtn.classList.add("active");
-      modeInstantBtn.classList.remove("active");
-      presetSelect.style.display = "none";
-    });
-
-    function renderPalette(colors) {
-      if (!colors || !colors.length) {
-        paletteBar.innerHTML = "";
-        paletteBar.classList.remove("visible");
-        return;
-      }
-      paletteBar.innerHTML = `<span class="meta-line" style="margin-right:4px;">Palette (${colors.length}):</span>` +
-        colors.map(c => `<span class="swatch" style="background:${c}" title="${c}"></span>`).join("");
-      paletteBar.classList.add("visible");
+    function renderSvgPreview(svgText) {
+      if (svgObjectUrl) URL.revokeObjectURL(svgObjectUrl);
+      const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+      svgObjectUrl = URL.createObjectURL(blob);
+      svgRender.innerHTML = `<img src="${svgObjectUrl}" alt="Generated SVG preview" />`;
     }
 
     function setStatus(label, tone = "mint") {
@@ -534,14 +453,22 @@ HTML_PAGE = r"""<!DOCTYPE html>
       errorBanner.classList.add("visible");
     }
 
+    function renderPalette(colors) {
+      if (!colors || !colors.length) {
+        paletteBar.innerHTML = "";
+        paletteBar.classList.remove("visible");
+        return;
+      }
+      paletteBar.innerHTML = `<span class="meta-line" style="margin-right:4px;">Palette (${colors.length}):</span>` +
+        colors.map(c => `<span class="swatch" style="background:${c}" title="${c}"></span>`).join("");
+      paletteBar.classList.add("visible");
+    }
+
     async function refreshStatus() {
       try {
         const res = await fetch("/api/status");
         const data = await res.json();
-        setStatus(data.status_badge, data.status_tone);
-        if (data.status === "missing_files") {
-          showError(data.message);
-        }
+        setStatus(data.status_badge || "Engine Ready", "mint");
       } catch (err) {
         setStatus("Server Offline", "warn");
       }
@@ -592,14 +519,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       downloadBtn.disabled = true;
       copyBtn.disabled = true;
       currentSvg = "";
-      setStatus("Converting…", "sky");
-      svgMeta.textContent = "Starting local pipeline…";
+      renderPalette([]);
+      setStatus("Vectorizing…", "sky");
+      svgMeta.textContent = "Starting hybrid pipeline…";
 
       const form = new FormData();
       form.append("file", selectedFile);
-      form.append("mode", selectedMode);
-      form.append("preset", presetSelect.value);
-      renderPalette([]);
 
       try {
         const res = await fetch("/api/convert/stream", { method: "POST", body: form });
@@ -624,23 +549,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
             const evt = JSON.parse(line);
 
             if (evt.type === "status") {
-              setStatus(evt.stage === "loading" ? "Loading Model…" : "Converting…", "sky");
+              setStatus("Vectorizing…", "sky");
               svgMeta.textContent = evt.message;
-            } else if (evt.type === "progress") {
-              currentSvg = evt.svg;
-              svgPlaceholder.style.display = "none";
-              svgRender.innerHTML = currentSvg;
-              svgCode.textContent = currentSvg;
-              if (!showingCode) {
-                svgRender.style.display = "flex";
-                svgCode.style.display = "none";
-              }
-              toggleCodeBtn.disabled = false;
-              svgMeta.textContent = `Live · ${evt.elements} shapes · ${evt.elapsed_seconds}s`;
             } else if (evt.type === "done") {
               currentSvg = evt.svg;
               svgPlaceholder.style.display = "none";
-              svgRender.innerHTML = currentSvg;
+              renderSvgPreview(currentSvg);
               svgCode.textContent = currentSvg;
               if (!showingCode) {
                 svgRender.style.display = "flex";
@@ -651,7 +565,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               copyBtn.disabled = false;
               svgMeta.textContent = `${evt.elapsed_seconds}s · ${evt.device} (${evt.dtype})`;
               renderPalette(evt.palette || []);
-              setStatus("Model Ready", "mint");
+              setStatus("Engine Ready", "mint");
             } else if (evt.type === "error") {
               throw new Error(evt.detail || "Conversion failed.");
             }
@@ -704,6 +618,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
         URL.revokeObjectURL(objectUrl);
         objectUrl = null;
       }
+      if (svgObjectUrl) {
+        URL.revokeObjectURL(svgObjectUrl);
+        svgObjectUrl = null;
+      }
       dropTitle.textContent = "Drop an image here, or click to browse";
       rasterMeta.textContent = "No file selected";
       rasterStage.innerHTML = `<span class="stage-placeholder">Your uploaded PNG, JPG, or WebP will appear here.</span>`;
@@ -715,10 +633,10 @@ HTML_PAGE = r"""<!DOCTYPE html>
       svgCode.style.display = "none";
       toggleCodeBtn.disabled = true;
       toggleCodeBtn.textContent = "View Code";
-      renderPalette([]);
       convertBtn.disabled = true;
       downloadBtn.disabled = true;
       copyBtn.disabled = true;
+      renderPalette([]);
       showError("");
       refreshStatus();
     });
@@ -740,27 +658,13 @@ async def status() -> JSONResponse:
     global _weights_report
     if _weights_report is None:
         _weights_report = discover_and_organize_weights()
-    conv = get_converter()
-    badge, tone = _status_badge_text(_weights_report, conv)
     payload = _weights_report.to_dict()
-    payload.update(
-        {
-            "is_loaded": conv.is_loaded,
-            "device": str(conv.device),
-            "dtype": str(conv.dtype).replace("torch.", ""),
-            "status_badge": badge,
-            "status_tone": tone,
-        }
-    )
+    payload.update({"status_badge": "Engine Ready", "status_tone": "mint"})
     return JSONResponse(payload)
 
 
 @app.post("/api/convert")
-async def convert_image(
-    file: UploadFile = File(...),
-    mode: str = Form("instant"),
-    preset: str = Form("illustration"),
-) -> JSONResponse:
+async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
     filename = file.filename or ""
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -774,13 +678,7 @@ async def convert_image(
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
     try:
-        if mode == "instant":
-            result = await asyncio.to_thread(fast_vectorize, raw_bytes, preset)
-        else:
-            conv = get_converter()
-            result = await asyncio.to_thread(conv.convert, raw_bytes)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        result = await asyncio.to_thread(get_pipeline().run, raw_bytes)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Conversion failed: {exc}") from exc
 
@@ -788,11 +686,7 @@ async def convert_image(
 
 
 @app.post("/api/convert/stream")
-async def convert_image_stream(
-    file: UploadFile = File(...),
-    mode: str = Form("instant"),
-    preset: str = Form("illustration"),
-) -> StreamingResponse:
+async def convert_image_stream(file: UploadFile = File(...)) -> StreamingResponse:
     filename = file.filename or ""
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -805,24 +699,13 @@ async def convert_image_stream(
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
-    if mode == "instant":
-        async def _instant_generator():
-            try:
-                yield json.dumps({"type": "status", "stage": "generating", "message": f"Vectorizing ({preset})…"}) + "\n"
-                result = await asyncio.to_thread(fast_vectorize, raw_bytes, preset)
-                yield json.dumps({"type": "done", **result}) + "\n"
-            except Exception as exc:
-                yield json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
-
-        return StreamingResponse(_instant_generator(), media_type="application/x-ndjson")
-
-    conv = get_converter()
+    pipeline = get_pipeline()
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str | None] = asyncio.Queue()
 
     def _produce() -> None:
         try:
-            for event in conv.convert_stream(raw_bytes):
+            for event in pipeline.run_stream(raw_bytes):
                 loop.call_soon_threadsafe(queue.put_nowait, json.dumps(event) + "\n")
         except Exception as exc:
             err_payload = json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
@@ -843,14 +726,14 @@ async def convert_image_stream(
 
 
 def main() -> int:
-    global _weights_report, _converter
+    global _weights_report, _pipeline
 
-    parser = argparse.ArgumentParser(description="Launch the local Unlimited-SVG web studio.")
+    parser = argparse.ArgumentParser(description="Launch the AvdeshSVG Hybrid Vectorizer.")
     parser.add_argument(
         "--weights-dir",
         type=str,
         default=None,
-        help="Optional directory to scan for downloaded baidu/Unlimited-SVG files.",
+        help="Optional directory to scan for local model files.",
     )
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     parser.add_argument("--port", type=int, default=7860, help="Bind port (default: 7860).")
@@ -859,13 +742,13 @@ def main() -> int:
 
     _weights_report = discover_and_organize_weights(weights_dir=args.weights_dir)
     print_report(_weights_report)
-    _converter = UnlimitedSVGConverter(model_dir=_weights_report.target_dir)
+    _pipeline = VectorizePipeline()
 
     url = f"http://{args.host}:{args.port}"
     if not args.no_browser:
         threading.Timer(0.9, lambda: webbrowser.open(url)).start()
 
-    print(f"Starting Unlimited-SVG Local Studio at {url} ...")
+    print(f"Starting AvdeshSVG Hybrid Vectorizer at {url} ...")
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return 0
 
