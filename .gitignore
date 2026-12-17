@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Model weights and local model cache
+models/
+*.safetensors
+*.bin
+*.pt
+*.pth
