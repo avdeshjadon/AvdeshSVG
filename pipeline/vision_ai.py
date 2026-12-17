@@ -94,16 +94,13 @@ def preprocess_with_vision_ai(
     profile: ImageProfile,
 ) -> tuple[Image.Image, str]:
     """Run adaptive upscaling + PyTorch denoising, edge-snap, and alpha preservation."""
-    target_w = min(2048, rgb.width * profile.upscale_factor)
-    target_h = min(2048, rgb.height * profile.upscale_factor)
+    scale = min(float(profile.upscale_factor), 2048.0 / max(rgb.size))
+    target_w = max(1, round(rgb.width * scale))
+    target_h = max(1, round(rgb.height * scale))
     if target_w != rgb.width or target_h != rgb.height:
         rgb = rgb.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
         if alpha is not None:
             alpha = alpha.resize((target_w, target_h), resample=Image.Resampling.LANCZOS)
-    elif max(rgb.size) > 2048:
-        rgb.thumbnail((2048, 2048), resample=Image.Resampling.LANCZOS)
-        if alpha is not None:
-            alpha = alpha.resize(rgb.size, resample=Image.Resampling.LANCZOS)
 
     img_np = np.array(rgb, dtype=np.uint8, copy=True)
     device = _select_compute_device()
