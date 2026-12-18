@@ -4,6 +4,13 @@ Reuses existing editor engines:
 - editor.color (CIELAB & CIEDE2000 perceptual color optimization)
 - editor.curves (Schneider-style cubic Bezier curve fitting)
 - editor.svgpath (SVG path parsing, flattening, and serialization)
+
+Smoothing pipeline per closed contour:
+    flatten -> (bake transform) -> detect REAL macro corners (multi-scale)
+    -> split into corner-to-corner runs -> arc-length resample
+    -> shrink-compensated Gaussian smoothing (corners pinned, deviation-checked)
+    -> Schneider cubic fit -> straight-line collapse.
+The result is never silently dropped back to the wobbly original path.
 """
 
 from __future__ import annotations
@@ -13,6 +20,8 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
+
+import numpy as np
 
 from editor.color import delta_e_2000, normalize_hex, parse_color, rgb_to_lab
 from editor.curves import fit_ring_subpath, polyline_to_ring
@@ -25,9 +34,21 @@ PATH_TAG_PATTERN = re.compile(r"<path\b[^>]*?/?>", re.IGNORECASE)
 D_ATTR_PATTERN = re.compile(r'\bd="([^"]+)"', re.IGNORECASE)
 FILL_ATTR_PATTERN = re.compile(r'\bfill="([^"]+)"', re.IGNORECASE)
 TRANSFORM_ATTR_PATTERN = re.compile(r'\btransform="[^"]+"', re.IGNORECASE)
+TRANSFORM_VALUE_PATTERN = re.compile(r'\btransform="([^"]+)"', re.IGNORECASE)
 FILL_HEX_PATTERN = re.compile(r'fill="(#[0-9a-fA-F]{3,8})"', re.IGNORECASE)
 
+_NUM_RE = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
+_TRANSFORM_RE = re.compile(r"(matrix|translate|scale|rotate|skewX|skewY)\s*\(([^)]*)\)")
 
+# Tunables for contour refinement
+SHRINK_COMP = 0.35  # 0 = plain Gaussian (max smoothing, slight shrink), 1 = full shrink cancel
+CORNER_ANGLE_DEG = 55.0  # minimum turning angle to count as a REAL corner
+FITTER_CORNER_ANGLE_DEG = 65.0  # corner angle handed to the Schneider fitter
+
+
+# --------------------------------------------------------------------------- #
+# SVG extraction
+# --------------------------------------------------------------------------- #
 def extract_svg(raw_output: str) -> str:
     """Extract clean <svg>...</svg> block from output."""
     match = SVG_PATTERN.search(raw_output)
@@ -39,6 +60,9 @@ def extract_svg(raw_output: str) -> str:
     raise ValueError("Vectorizer output did not contain a valid <svg>...</svg> block.")
 
 
+# --------------------------------------------------------------------------- #
+# Basic geometry helpers
+# --------------------------------------------------------------------------- #
 def _ring_area_and_perim(pts: list[tuple[float, float]]) -> tuple[float, float]:
     n = len(pts)
     if n < 3:
@@ -59,10 +83,73 @@ def _ring_bbox(pts: list[tuple[float, float]]) -> tuple[float, float, float, flo
     return min(xs), min(ys), max(xs), max(ys)
 
 
+# --------------------------------------------------------------------------- #
+# Affine transform baking
+# --------------------------------------------------------------------------- #
+_Matrix = tuple[float, float, float, float, float, float]
+_IDENTITY: _Matrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def _mat_mul(m1: _Matrix, m2: _Matrix) -> _Matrix:
+    a1, b1, c1, d1, e1, f1 = m1
+    a2, b2, c2, d2, e2, f2 = m2
+    return (
+        a1 * a2 + c1 * b2,
+        b1 * a2 + d1 * b2,
+        a1 * c2 + c1 * d2,
+        b1 * c2 + d1 * d2,
+        a1 * e2 + c1 * f2 + e1,
+        b1 * e2 + d1 * f2 + f1,
+    )
+
+
+def _parse_transform(text: str) -> _Matrix | None:
+    """Parse an SVG transform list into one affine matrix (None if unsupported)."""
+    m = _IDENTITY
+    found = False
+    for name, args in _TRANSFORM_RE.findall(text):
+        nums = [float(v) for v in _NUM_RE.findall(args)]
+        found = True
+        if name == "matrix" and len(nums) == 6:
+            t: _Matrix = (nums[0], nums[1], nums[2], nums[3], nums[4], nums[5])
+        elif name == "translate" and nums:
+            t = (1.0, 0.0, 0.0, 1.0, nums[0], nums[1] if len(nums) > 1 else 0.0)
+        elif name == "scale" and nums:
+            sx = nums[0]
+            sy = nums[1] if len(nums) > 1 else sx
+            t = (sx, 0.0, 0.0, sy, 0.0, 0.0)
+        elif name == "rotate" and nums:
+            ang = math.radians(nums[0])
+            ca, sa = math.cos(ang), math.sin(ang)
+            rot: _Matrix = (ca, sa, -sa, ca, 0.0, 0.0)
+            if len(nums) >= 3:
+                cx, cy = nums[1], nums[2]
+                t = _mat_mul(_mat_mul((1.0, 0.0, 0.0, 1.0, cx, cy), rot), (1.0, 0.0, 0.0, 1.0, -cx, -cy))
+            else:
+                t = rot
+        elif name == "skewX" and nums:
+            t = (1.0, 0.0, math.tan(math.radians(nums[0])), 1.0, 0.0, 0.0)
+        elif name == "skewY" and nums:
+            t = (1.0, math.tan(math.radians(nums[0])), 0.0, 1.0, 0.0, 0.0)
+        else:
+            return None
+        m = _mat_mul(m, t)
+    return m if found else None
+
+
+def _apply_matrix(pts: list[tuple[float, float]], m: _Matrix) -> list[tuple[float, float]]:
+    a, b, c, d, e, f = m
+    return [(a * x + c * y + e, b * x + d * y + f) for x, y in pts]
+
+
+# --------------------------------------------------------------------------- #
+# Primitive recognition
+# --------------------------------------------------------------------------- #
 def _try_convert_primitive(
     pts: list[tuple[float, float]],
     fill: str,
     area: float,
+    extra: str = "",
 ) -> str | None:
     """Convert high-confidence circular or rectangular closed subpath into <circle> or <rect>."""
     if len(pts) < 4 or area < 16.0:
@@ -80,7 +167,7 @@ def _try_convert_primitive(
         r = (w + h) * 0.25
         max_dev = max(abs(math.hypot(px - cx, py - cy) - r) for px, py in pts)
         if max_dev / r < 0.035:
-            return f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"/>'
+            return f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"{extra}/>'
 
     # Ellipse check (high-confidence oval/wheel/headlight fit)
     if len(pts) >= 10:
@@ -107,8 +194,11 @@ def _try_convert_primitive(
                     if max_norm_err < err_tol:
                         deg = math.degrees(rot)
                         if abs(deg) < 0.15 or abs(rx - ry) / max(rx, ry) < 0.02:
-                            return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" fill="{fill}"/>'
-                        return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" transform="rotate({deg:.2f} {cx:.2f} {cy:.2f})" fill="{fill}"/>'
+                            return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" fill="{fill}"{extra}/>'
+                        return (
+                            f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" '
+                            f'transform="rotate({deg:.2f} {cx:.2f} {cy:.2f})" fill="{fill}"{extra}/>'
+                        )
 
     # Axis-aligned rectangle check (strict 97% area fill & 1.5px perimeter tolerance)
     tol = max(1.5, 0.02 * min(w, h))
@@ -117,36 +207,52 @@ def _try_convert_primitive(
         for px, py in pts
     )
     if on_perimeter and area >= 0.97 * w * h:
-        return f'<rect x="{min_x:.2f}" y="{min_y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="{fill}"/>'
+        return f'<rect x="{min_x:.2f}" y="{min_y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="{fill}"{extra}/>'
 
     return None
 
 
+# --------------------------------------------------------------------------- #
+# SVG tree walking / path items
+# --------------------------------------------------------------------------- #
 @dataclass
 class _PathItem:
     tag_str: str
     d_attr: str
     fill: str
     subpaths: tuple[Subpath, ...]
-    rings: list[list[tuple[float, float]]]
+    rings: list[list[tuple[float, float]]]  # in FINAL coordinates (transform baked)
     area: float
     perim: float
     bbox: tuple[float, float, float, float]
     has_transform: bool
-    extra_attrs: str = ""
+    extra_attrs: str = ""  # includes transform (for untouched fallback tags)
+    extra_attrs_baked: str = ""  # without transform (for geometry rebuilt from baked rings)
+    bakeable: bool = True  # False if the transform could not be parsed -> never rebuild geometry
 
 
 def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower()
 
 
-def _format_extra_attrs(merged: dict[str, str]) -> str:
+def _format_extra_attrs(merged: dict[str, str], include_transform: bool = True) -> str:
     parts: list[str] = []
     for key in ("fill-rule", "opacity", "fill-opacity", "transform"):
+        if key == "transform" and not include_transform:
+            continue
         val = merged.get(key)
         if val:
             parts.append(f'{key}="{val}"')
     return (" " + " ".join(parts)) if parts else ""
+
+
+def _extras_from_tag(tag_str: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for key in ("fill-rule", "opacity", "fill-opacity", "transform"):
+        m = re.search(rf'\b{key}="([^"]+)"', tag_str, re.IGNORECASE)
+        if m:
+            out[key] = m.group(1)
+    return out
 
 
 def _collect_svg_paths(svg: str) -> list[tuple[str, dict[str, str]]]:
@@ -218,7 +324,18 @@ def _parse_path_item(tag_str: str, merged_attrs: dict[str, str] | None = None) -
         return None
     fill = normalize_hex(raw_fill) or raw_fill
     has_transform = TRANSFORM_ATTR_PATTERN.search(tag_str) is not None
-    extra_attrs = _format_extra_attrs(merged_attrs) if merged_attrs else ""
+
+    attrs = merged_attrs if merged_attrs else _extras_from_tag(tag_str)
+    extra_attrs = _format_extra_attrs(attrs)
+    extra_attrs_baked = _format_extra_attrs(attrs, include_transform=False)
+
+    matrix: _Matrix | None = None
+    bakeable = True
+    if has_transform:
+        tv = TRANSFORM_VALUE_PATTERN.search(tag_str)
+        matrix = _parse_transform(tv.group(1)) if tv else None
+        if matrix is None:
+            bakeable = False  # keep element untouched (passthrough), no refinement
 
     try:
         subpaths = parse_path(d_attr)
@@ -238,6 +355,8 @@ def _parse_path_item(tag_str: str, merged_attrs: dict[str, str] | None = None) -
         ring = polyline_to_ring(flat) if len(flat) >= 3 else list(flat)
         if not ring:
             continue
+        if matrix is not None:
+            ring = _apply_matrix(ring, matrix)
         rings.append(ring)
         a, per = _ring_area_and_perim(ring)
         areas.append(a)
@@ -268,9 +387,14 @@ def _parse_path_item(tag_str: str, merged_attrs: dict[str, str] | None = None) -
         bbox=(min_x, min_y, max_x, max_y),
         has_transform=has_transform,
         extra_attrs=extra_attrs,
+        extra_attrs_baked=extra_attrs_baked,
+        bakeable=bakeable,
     )
 
 
+# --------------------------------------------------------------------------- #
+# Colour unification
+# --------------------------------------------------------------------------- #
 def _optimize_colors_ciede2000(
     items: list[_PathItem],
     delta_e_threshold: float,
@@ -309,6 +433,9 @@ def _optimize_colors_ciede2000(
     return remap
 
 
+# --------------------------------------------------------------------------- #
+# Contour smoothing machinery
+# --------------------------------------------------------------------------- #
 def _subpath_within_bbox(
     subpath: Subpath,
     bbox: tuple[float, float, float, float],
@@ -328,144 +455,179 @@ def _subpath_within_bbox(
     return True
 
 
+def _turn_angles(ext: np.ndarray, cum: np.ndarray, n: int, arm: float) -> np.ndarray:
+    """Turning angle (deg) at each ring vertex using chord arms of >= `arm` px."""
+    idx = np.arange(n, 2 * n)
+    s = cum[idx]
+    hi = len(ext) - 1
+    j = np.clip(np.searchsorted(cum, s + arm, side="left"), 0, hi)
+    k = np.clip(np.searchsorted(cum, s - arm, side="right") - 1, 0, hi)
+    v1 = ext[k] - ext[idx]
+    v2 = ext[j] - ext[idx]
+    l1 = np.hypot(v1[:, 0], v1[:, 1])
+    l2 = np.hypot(v2[:, 0], v2[:, 1])
+    valid = (l1 > 1e-6) & (l2 > 1e-6)
+    dot = np.zeros(n)
+    dot[valid] = (v1[valid] * v2[valid]).sum(axis=1) / (l1[valid] * l2[valid])
+    interior = np.degrees(np.arccos(np.clip(dot, -1.0, 1.0)))
+    turn = 180.0 - interior
+    turn[~valid] = 0.0
+    return turn
+
+
 def _macro_corner_indices(
     ring: list[tuple[float, float]],
-    corner_angle: float = 38.0,
-    min_arm: float = 4.5,
+    corner_angle: float = CORNER_ANGLE_DEG,
+    min_arm: float = 6.0,
 ) -> list[int]:
-    """Detect true geometric corners using >= min_arm px chord arms (ignores 1px stair-steps)."""
+    """Detect REAL geometric corners.
+
+    A vertex is a corner only if the turn is sharp at BOTH the base arm length and
+    twice that length (a real corner persists across scales; a wobble or a curve
+    bend does not). Non-maximum suppression is done in arc length.
+    """
     n = len(ring)
     if n < 6:
         return []
-    cos_thresh = math.cos(math.radians(180.0 - corner_angle))
-    raw_corners: list[tuple[int, float]] = []
-
-    for i in range(n):
-        p_curr = ring[i]
-        # Walk backward at least min_arm px
-        acc_b = 0.0
-        jb = i
-        for step in range(1, n // 2):
-            idx = (i - step) % n
-            nxt = (i - step + 1) % n
-            acc_b += math.hypot(ring[nxt][0] - ring[idx][0], ring[nxt][1] - ring[idx][1])
-            jb = idx
-            if acc_b >= min_arm:
-                break
-        # Walk forward at least min_arm px
-        acc_f = 0.0
-        jf = i
-        for step in range(1, n // 2):
-            idx = (i + step) % n
-            prv = (i + step - 1) % n
-            acc_f += math.hypot(ring[idx][0] - ring[prv][0], ring[idx][1] - ring[prv][1])
-            jf = idx
-            if acc_f >= min_arm:
-                break
-
-        v1x, v1y = ring[jb][0] - p_curr[0], ring[jb][1] - p_curr[1]
-        v2x, v2y = ring[jf][0] - p_curr[0], ring[jf][1] - p_curr[1]
-        l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
-        if l1 < 1e-6 or l2 < 1e-6:
-            continue
-        dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
-        if dot > cos_thresh:
-            raw_corners.append((i, dot))
-
-    if not raw_corners:
+    arr = np.asarray(ring, dtype=float)
+    ext = np.tile(arr, (3, 1))
+    seg = np.hypot(*np.diff(ext, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(cum[n] - cum[0])
+    if total < 6.0 * min_arm:
         return []
-    # Non-maximum suppression within 3 vertices so each corner keeps its sharpest apex
-    corners: list[int] = []
-    cluster: list[tuple[int, float]] = [raw_corners[0]]
-    for item in raw_corners[1:]:
-        if item[0] - cluster[-1][0] <= 3:
-            cluster.append(item)
-        else:
-            corners.append(max(cluster, key=lambda x: x[1])[0])
-            cluster = [item]
-    corners.append(max(cluster, key=lambda x: x[1])[0])
-    return corners
+
+    t1 = _turn_angles(ext, cum, n, min_arm)
+    t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 8.0 * min_arm else t1
+    cand = np.where((t1 >= corner_angle) & (t2 >= 0.7 * corner_angle))[0]
+    if cand.size == 0:
+        return []
+
+    pos = cum[n : 2 * n]
+    order = cand[np.argsort(-t1[cand])]
+    chosen: list[int] = []
+    for i in order:
+        ok = True
+        for c in chosen:
+            d = abs(pos[i] - pos[c])
+            d = min(d, total - d)
+            if d < min_arm:
+                ok = False
+                break
+        if ok:
+            chosen.append(int(i))
+    return sorted(chosen)
 
 
-def _resample_between_corners(
+def _resample_closed(ring: Any, step: float) -> np.ndarray:
+    a = np.asarray(ring, dtype=float)
+    if len(a) < 3:
+        return a
+    c = np.vstack([a, a[:1]])
+    seg = np.hypot(*np.diff(c, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(s[-1])
+    if total < 1e-9:
+        return a
+    m = max(8, int(round(total / step)))
+    u = np.linspace(0.0, total, m, endpoint=False)
+    return np.column_stack([np.interp(u, s, c[:, 0]), np.interp(u, s, c[:, 1])])
+
+
+def _resample_open(a: np.ndarray, step: float) -> tuple[np.ndarray, float]:
+    """Uniform arc-length resample of an open run, endpoints included."""
+    if len(a) < 2:
+        return a, 0.0
+    seg = np.hypot(*np.diff(a, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(s[-1])
+    if total < 1e-9:
+        return a[:1], 0.0
+    m = max(1, int(round(total / step)))
+    u = np.linspace(0.0, total, m + 1)
+    return np.column_stack([np.interp(u, s, a[:, 0]), np.interp(u, s, a[:, 1])]), total
+
+
+def _gauss_pass(v: np.ndarray, k: np.ndarray, r: int, closed: bool) -> np.ndarray:
+    if closed:
+        p = np.pad(v, r, mode="wrap")
+    else:
+        # odd reflection keeps endpoints fixed and preserves end tangents
+        p = np.pad(v, r, mode="reflect", reflect_type="odd")
+    return np.convolve(p, k, "valid")
+
+
+def _smooth_polyline(pts: np.ndarray, sigma: float, step: float, closed: bool) -> np.ndarray:
+    """Shrink-compensated Gaussian smoothing on an arc-length uniform polyline.
+
+    result = G(x) + SHRINK_COMP * (G(x) - G(G(x))) : partially cancels the first-order
+    shrinkage of a plain Gaussian (curves stay close to their true size) while still
+    strongly attenuating wobble / stair-steps.
+    """
+    if sigma < 0.3 or len(pts) < 4:
+        return pts
+    r = int(math.ceil(3.0 * sigma / step))
+    if len(pts) < 2 * r + 2:
+        return pts
+    k = np.exp(-0.5 * (np.arange(-r, r + 1) * step / sigma) ** 2)
+    k /= k.sum()
+    out = np.empty_like(pts)
+    for ax in (0, 1):
+        v = pts[:, ax]
+        s1 = _gauss_pass(v, k, r, closed)
+        s2 = _gauss_pass(s1, k, r, closed)
+        out[:, ax] = s1 + SHRINK_COMP * (s1 - s2)
+    if not closed:
+        out[0] = pts[0]
+        out[-1] = pts[-1]
+    return out
+
+
+def _smooth_ring(
     ring: list[tuple[float, float]],
     corners: list[int],
-    step_px: float = 2.5,
+    sigma: float,
+    step: float,
 ) -> tuple[list[tuple[float, float]], list[int]]:
-    """Resample each smooth run between macro corners at uniform arc-length spacing."""
-    n = len(ring)
-    if n < 6:
-        return ring, corners
-
-    def _sample_run(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
-        if len(pts) < 2:
-            return pts
-        cum = [0.0]
-        for k in range(1, len(pts)):
-            cum.append(cum[-1] + math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]))
-        total = cum[-1]
-        if total <= step_px * 1.5:
-            return pts
-        m = max(2, int(round(total / step_px)))
-        out: list[tuple[float, float]] = [pts[0]]
-        seg_idx = 0
-        for s_i in range(1, m):
-            target = (s_i / m) * total
-            while seg_idx + 1 < len(cum) and cum[seg_idx + 1] < target:
-                seg_idx += 1
-            seg_len = cum[seg_idx + 1] - cum[seg_idx]
-            t = (target - cum[seg_idx]) / seg_len if seg_len > 1e-9 else 0.0
-            p0, p1 = pts[seg_idx], pts[seg_idx + 1]
-            out.append((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])))
-        out.append(pts[-1])
-        return out
-
+    """Resample + smooth every corner-to-corner run; corners stay pinned exactly."""
+    arr = np.asarray(ring, dtype=float)
     if not corners:
-        closed_pts = list(ring) + [ring[0]]
-        sampled = _sample_run(closed_pts)
-        return sampled[:-1], []
+        pts = _resample_closed(arr, step)
+        sg = min(sigma, len(pts) * step / 8.0)
+        sm = _smooth_polyline(pts, sg, step, True)
+        return sm.tolist(), []
 
-    new_ring: list[tuple[float, float]] = []
-    new_corners: list[int] = []
+    out: list[tuple[float, float]] = []
+    idxs: list[int] = []
     k_cnt = len(corners)
-    for idx_c in range(k_cnt):
-        c0 = corners[idx_c]
-        c1 = corners[(idx_c + 1) % k_cnt]
-        if c1 > c0:
-            run = ring[c0 : c1 + 1]
-        else:
-            run = ring[c0:] + ring[: c1 + 1]
-        sampled = _sample_run(run)
-        new_corners.append(len(new_ring))
-        new_ring.extend(sampled[:-1])
-    return new_ring, new_corners
+    for ci in range(k_cnt):
+        c0 = corners[ci]
+        c1 = corners[(ci + 1) % k_cnt]
+        run = arr[c0 : c1 + 1] if c1 > c0 else np.vstack([arr[c0:], arr[: c1 + 1]])
+        pts, length = _resample_open(run, step)
+        sg = min(sigma, length / 8.0)
+        sm = _smooth_polyline(pts, sg, step, False)
+        idxs.append(len(out))
+        out.extend(map(tuple, sm[:-1].tolist()))
+    return out, idxs
 
 
-def _fair_ring_preserve_corners(
-    ring: list[tuple[float, float]],
-    pinned_indices: set[int],
-    passes: int = 2,
-) -> list[tuple[float, float]]:
-    """Volume-preserving Taubin fairing on smooth contour runs; macro corners stay pinned."""
-    n = len(ring)
-    if n < 8 or passes <= 0:
-        return ring
+def _max_deviation(pts: list[tuple[float, float]], dense: np.ndarray) -> float:
+    a = np.asarray(pts, dtype=float)
+    worst = 0.0
+    for s in range(0, len(a), 256):
+        chunk = a[s : s + 256]
+        d2 = ((chunk[:, None, :] - dense[None, :, :]) ** 2).sum(axis=2).min(axis=1)
+        worst = max(worst, float(d2.max()))
+    return math.sqrt(worst)
 
-    pts = list(ring)
-    for _ in range(passes):
-        for weight in (0.50, -0.52):
-            nxt = list(pts)
-            for i in range(n):
-                if i in pinned_indices:
-                    continue
-                px = 0.5 * (pts[(i - 1) % n][0] + pts[(i + 1) % n][0])
-                py = 0.5 * (pts[(i - 1) % n][1] + pts[(i + 1) % n][1])
-                nxt[i] = (
-                    pts[i][0] + weight * (px - pts[i][0]),
-                    pts[i][1] + weight * (py - pts[i][1]),
-                )
-            pts = nxt
-    return pts
+
+def _polyline_subpath(pts: list[tuple[float, float]]) -> Subpath:
+    segs: list[tuple[Any, ...]] = [("M", float(pts[0][0]), float(pts[0][1]))]
+    for x, y in pts[1:]:
+        segs.append(("L", float(x), float(y)))
+    segs.append(("Z",))
+    return tuple(segs)
 
 
 def _collapse_straight_cubics(subpath: Subpath, straight_tol: float = 0.55) -> Subpath:
@@ -499,54 +661,92 @@ def _refine_subpaths_adaptive(
     item: _PathItem,
     curve_tol: float,
     canvas_max_dim: int = 1024,
+    smooth_sigma: float = 3.5,
 ) -> tuple[Subpath, ...] | None:
-    """Apply macro-corner Taubin fairing + Schneider cubic Bezier fitting + straight-line collapse."""
-    if curve_tol <= 0.0 or item.has_transform:
+    """Corner-pinned Gaussian smoothing + Schneider cubic fitting.
+
+    Unlike the old version this never falls back to the wobbly original for a
+    closed contour: acceptance is decided by geometric deviation (not segment count),
+    and the worst case is a smoothed polyline.
+    """
+    if curve_tol <= 0.0 or not item.bakeable:
         return None
 
-    scale_boost = max(1.0, min(1.8, canvas_max_dim / 900.0))
-    thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
-    if item.area < 200.0:
-        local_tol = curve_tol * 0.45
-        fair_passes = 2 if item.area >= 40.0 else 0
-    elif thickness < 3.0:
-        local_tol = curve_tol * 0.70 * scale_boost
-        fair_passes = 4
-    else:
-        local_tol = curve_tol * 1.15 * scale_boost
-        fair_passes = 8
+    closed_flags = [bool(sp and sp[-1][0] == "Z") for sp in item.subpaths]
+    # Transform is baked into item.rings, so every subpath must be rebuilt from rings.
+    if item.has_transform and not all(closed_flags):
+        return None
 
-    straight_tol = max(0.40, 0.60 * scale_boost)
-    min_arm = max(3.5, 4.5 * scale_boost)
-    resample_step = max(2.0, 2.5 * scale_boost)
+    scale = max(0.6, min(4.0, canvas_max_dim / 1000.0))
+    thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
+    base_sigma = smooth_sigma * scale
+
+    if item.area < 200.0:
+        local_tol = curve_tol * 0.5
+        sigma = 1.2 * scale if item.area >= 40.0 else 0.0
+    elif thickness < 3.0 * scale:
+        local_tol = curve_tol * 0.7 * scale
+        sigma = min(base_sigma * 0.4, 0.5 * thickness)
+    else:
+        local_tol = curve_tol * scale
+        sigma = min(base_sigma, 0.5 * thickness)
+
+    dev_limit = min(max(2.0, 0.45 * thickness), 7.5 * scale)
+    straight_tol = max(0.35, 0.45 * scale)
+    min_arm = min(max(0.6 * thickness, 5.0 * scale), 14.0 * scale)
+    step = max(1.0, 1.25 * scale)
 
     new_subpaths: list[Subpath] = []
     changed = False
-    for sp, ring in zip(item.subpaths, item.rings):
-        is_closed = bool(sp and sp[-1][0] == "Z")
-        if not is_closed or len(sp) < 8 or len(ring) < 6:
+    for sp, ring, is_closed in zip(item.subpaths, item.rings, closed_flags):
+        if not is_closed or len(sp) < 4 or len(ring) < 6:
             new_subpaths.append(sp)
             continue
+
         ring_box = _ring_bbox(ring)
-        margin = max(2.5, min(7.0, 2.5 * local_tol))
-        corners = _macro_corner_indices(ring, corner_angle=38.0, min_arm=min_arm)
-        uniform_ring, uniform_corners = _resample_between_corners(ring, corners, step_px=resample_step)
-        faired = _fair_ring_preserve_corners(uniform_ring, set(uniform_corners), passes=fair_passes)
-        fitted = fit_ring_subpath(faired, tol=local_tol, break_indices=uniform_corners, corner_angle=50.0)
-        if fitted and len(fitted) <= int(len(sp) * 0.95) and _subpath_within_bbox(fitted, ring_box, margin):
-            new_subpaths.append(_collapse_straight_cubics(fitted, straight_tol=straight_tol))
-            changed = True
-            continue
-        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, break_indices=uniform_corners, corner_angle=50.0)
-        if fitted_tight and len(fitted_tight) <= int(len(sp) * 0.98) and _subpath_within_bbox(fitted_tight, ring_box, margin):
-            new_subpaths.append(_collapse_straight_cubics(fitted_tight, straight_tol=straight_tol))
-            changed = True
-        else:
+        margin = max(4.0 * scale, 3.0 * local_tol)
+        perim = _ring_area_and_perim(ring)[1]
+        dstep = max(1.0, perim / 5000.0)
+        dense = _resample_closed(ring, dstep)
+
+        corners = _macro_corner_indices(ring, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
+
+        smoothed: list[tuple[float, float]] | None = None
+        smoothed_corners: list[int] = []
+        for factor in (1.0, 0.6, 0.35, 0.0):
+            cand, cand_corners = _smooth_ring(ring, corners, sigma * factor, step)
+            if len(cand) < 4:
+                continue
+            if factor == 0.0 or _max_deviation(cand, dense) <= dev_limit + dstep:
+                smoothed, smoothed_corners = cand, cand_corners
+                break
+        if smoothed is None:
             new_subpaths.append(sp)
+            continue
+
+        fitted: Subpath | None = None
+        for tol_mul in (1.25, 0.8, 1.8):
+            cand_sp = fit_ring_subpath(
+                smoothed,
+                tol=local_tol * tol_mul,
+                break_indices=smoothed_corners,
+                corner_angle=FITTER_CORNER_ANGLE_DEG,
+            )
+            if cand_sp and _subpath_within_bbox(cand_sp, ring_box, margin):
+                fitted = _collapse_straight_cubics(cand_sp, straight_tol=straight_tol)
+                break
+        if fitted is None:
+            fitted = _polyline_subpath(smoothed)
+
+        new_subpaths.append(fitted)
+        changed = True
 
     return tuple(new_subpaths) if changed else None
 
 
+# --------------------------------------------------------------------------- #
+# Main entry
+# --------------------------------------------------------------------------- #
 def polish_svg(
     svg: str,
     width: int,
@@ -554,8 +754,8 @@ def polish_svg(
     profile: ImageProfile | None = None,
 ) -> tuple[str, list[str], int]:
     """Full Phase 2 SVG refinement: perceptual noise pruning, CIEDE2000 color
-    optimization, adaptive Schneider cubic Bezier fitting, primitive recognition,
-    and viewBox/palette normalization.
+    optimization, adaptive smoothing + Schneider cubic Bezier fitting, primitive
+    recognition, and viewBox/palette normalization.
     """
     svg = extract_svg(svg)
 
@@ -587,12 +787,15 @@ def polish_svg(
     bg_lab = rgb_to_lab(bg_parsed[:3]) if bg_parsed else (100.0, 0.0, 0.0)
 
     min_speckle_area = profile.min_speckle_area if profile else 3.0
-    contrast_de = profile.speckle_contrast_de if profile else 10.0
-    delta_e_thresh = profile.delta_e_threshold if profile else 2.5
+    contrast_de = profile.speckle_contrast_de if profile else 6.0
+    delta_e_thresh = profile.delta_e_threshold if profile else 2.0
     curve_tol = profile.curve_tol if profile else 0.5
     do_primitives = profile.fit_primitives if profile else True
+    smooth_sigma = getattr(profile, "smooth_sigma", 3.5) if profile else 3.5
 
-    # Stage 1: Intelligent area + perceptual-contrast noise filtering + border sliver cleanup
+    # Stage 1: area + perceptual-contrast noise filtering + border sliver cleanup.
+    # A shape is dropped only if it is tiny AND low-contrast against the background,
+    # so small bright highlights / thin glints survive.
     kept: list[_PathItem] = []
     prune_allowed = len(parsed_items) > 4
     border_prune = len(parsed_items) > 10
@@ -619,23 +822,29 @@ def polish_svg(
     # Stage 2: CIEDE2000 perceptual color unification
     color_remap = _optimize_colors_ciede2000(kept, delta_e_thresh)
 
-    # Stage 3 & 4: Adaptive cubic Bezier fitting + high-confidence primitive recognition
+    # Stage 3 & 4: smoothing + cubic fitting + high-confidence primitive recognition
+    canvas_dim = max(width, height)
     elements: list[str] = []
     for it in kept:
         fill = color_remap.get(it.fill, it.fill)
+        baked_extra = it.extra_attrs_baked if it.has_transform else it.extra_attrs
 
-        if do_primitives and not it.has_transform and len(it.subpaths) == 1 and len(it.rings) == 1:
-            prim = _try_convert_primitive(it.rings[0], fill, it.area)
+        if do_primitives and it.bakeable and len(it.subpaths) == 1 and len(it.rings) == 1:
+            prim = _try_convert_primitive(it.rings[0], fill, it.area, baked_extra)
             if prim is not None:
                 elements.append(prim)
                 continue
 
-        refined_sp = _refine_subpaths_adaptive(it, curve_tol, canvas_max_dim=max(width, height))
+        refined_sp = _refine_subpaths_adaptive(
+            it,
+            curve_tol,
+            canvas_max_dim=canvas_dim,
+            smooth_sigma=smooth_sigma,
+        )
         if refined_sp is not None:
             new_d = serialize_path(refined_sp)
-            elements.append(f'<path d="{new_d}" fill="{fill}"{it.extra_attrs}/>')
+            elements.append(f'<path d="{new_d}" fill="{fill}"{baked_extra}/>')
         else:
-            # Update fill if color_remap unified it
             if fill != it.fill:
                 updated_tag = FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1)
                 elements.append(updated_tag)

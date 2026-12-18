@@ -32,9 +32,27 @@ class ImageProfile:
     min_speckle_area: float = 4.0
     speckle_contrast_de: float = 12.0
     fit_primitives: bool = True
+    # --- new smoothing controls ---
+    # Gaussian sigma (px, at 1000px canvas; polish scales it with canvas size)
+    # used for arc-length contour smoothing between macro corners.
+    smooth_sigma: float = 3.5
+    # Gaussian blur sigma applied on each colour-cluster mask BEFORE re-thresholding
+    # (use it in the vectorizer step to kill raster stair-steps). 0 disables.
+    mask_blur_sigma: float = 1.2
 
 
 PROFILE_NAMES = ("logo", "line_art", "illustration", "artwork")
+
+
+def _pick_upscale(max_dim: int) -> int:
+    """Higher upscale -> smoother traced edges (stair-steps shrink with scale)."""
+    if max_dim <= 700:
+        return 4
+    if max_dim <= 1200:
+        return 3
+    if max_dim <= 1600:
+        return 2
+    return 1
 
 
 def _build_profile(
@@ -54,19 +72,21 @@ def _build_profile(
             upscale_factor=upscale_factor,
             bilateral_passes=2 if max(w, h) < 1600 else 1,
             sigma_color=0.055,
-            filter_speckle=6 * area_scale,
-            color_precision=6,
-            layer_difference=22,
+            filter_speckle=3 * area_scale,
+            color_precision=7,
+            layer_difference=10,
             corner_threshold=45,
             length_threshold=3.5,
             splice_threshold=45,
             simplify=None,
             max_colors=24 if is_low_res else None,
             curve_tol=0.65,
-            delta_e_threshold=3.5,
-            min_speckle_area=4.0 * area_scale,
-            speckle_contrast_de=10.0,
+            delta_e_threshold=1.5,
+            min_speckle_area=2.5 * area_scale,
+            speckle_contrast_de=6.0,
             fit_primitives=True,
+            smooth_sigma=5.5,
+            mask_blur_sigma=1.5,
         )
 
     if kind == "line_art":
@@ -75,21 +95,23 @@ def _build_profile(
             width=w,
             height=h,
             upscale_factor=upscale_factor,
-            bilateral_passes=0,  # Never blur thin 1-2px strokes
+            bilateral_passes=1,  # single, small-sigma edge-preserving pass
             sigma_color=0.03,
-            filter_speckle=2 * area_scale,
+            filter_speckle=1 * area_scale,
             color_precision=7,
-            layer_difference=18,
+            layer_difference=12,
             corner_threshold=45,
             length_threshold=2.5,
             splice_threshold=45,
             simplify=None,
             max_colors=None,
             curve_tol=0.4,
-            delta_e_threshold=2.5,
-            min_speckle_area=1.5 * area_scale,
-            speckle_contrast_de=5.0,
+            delta_e_threshold=2.0,
+            min_speckle_area=1.0 * area_scale,
+            speckle_contrast_de=4.0,
             fit_primitives=True,
+            smooth_sigma=2.5,
+            mask_blur_sigma=1.0,
         )
 
     if kind == "illustration":
@@ -100,19 +122,21 @@ def _build_profile(
             upscale_factor=upscale_factor,
             bilateral_passes=2 if max(w, h) < 1600 else 1,
             sigma_color=0.045,
-            filter_speckle=4 * area_scale,
-            color_precision=7,
-            layer_difference=12,
+            filter_speckle=3 * area_scale,
+            color_precision=8,
+            layer_difference=10,
             corner_threshold=45,
             length_threshold=3.0,
             splice_threshold=45,
             simplify=None,
             max_colors=None,
-            curve_tol=0.55,
-            delta_e_threshold=2.0,
-            min_speckle_area=2.5 * area_scale,
-            speckle_contrast_de=12.0,
+            curve_tol=0.60,
+            delta_e_threshold=1.2,
+            min_speckle_area=2.0 * area_scale,
+            speckle_contrast_de=5.0,
             fit_primitives=True,
+            smooth_sigma=5.5,
+            mask_blur_sigma=1.5,
         )
 
     # artwork
@@ -123,19 +147,21 @@ def _build_profile(
         upscale_factor=upscale_factor,
         bilateral_passes=0,
         sigma_color=0.04,
-        filter_speckle=4 * area_scale,
-        color_precision=7,
-        layer_difference=14,
+        filter_speckle=2 * area_scale,
+        color_precision=8,
+        layer_difference=8,
         corner_threshold=45,
         length_threshold=2.8,
         splice_threshold=45,
         simplify=None,
         max_colors=None,
         curve_tol=0.45,
-        delta_e_threshold=2.2,
-        min_speckle_area=2.5 * area_scale,
-        speckle_contrast_de=14.0,
+        delta_e_threshold=1.5,
+        min_speckle_area=1.5 * area_scale,
+        speckle_contrast_de=6.0,
         fit_primitives=False,
+        smooth_sigma=3.0,
+        mask_blur_sigma=1.2,
     )
 
 
@@ -166,7 +192,7 @@ def analyze_image(
     low_chroma_ratio = float((chroma <= 24).mean())
     dark_stroke_ratio = float((raw_arr.mean(axis=2) < 120).mean())
 
-    upscale_factor = 2 if max_dim <= 1600 else 1
+    upscale_factor = _pick_upscale(max_dim)
     is_low_res = max_dim < 600
 
     if profile_name and profile_name in PROFILE_NAMES:
