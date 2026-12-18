@@ -16,6 +16,7 @@ from typing import Any
 
 from editor.color import delta_e_2000, normalize_hex, parse_color, rgb_to_lab
 from editor.curves import fit_ring_subpath, polyline_to_ring
+from editor.primitives import fit_ellipse_points
 from editor.svgpath import Subpath, flatten_subpath, parse_path, serialize_path
 from pipeline.analyzer import ImageProfile
 
@@ -80,6 +81,32 @@ def _try_convert_primitive(
         max_dev = max(abs(math.hypot(px - cx, py - cy) - r) for px, py in pts)
         if max_dev / r < 0.035:
             return f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"/>'
+
+    # Ellipse check (high-confidence oval/wheel/headlight fit)
+    if len(pts) >= 10:
+        ell = fit_ellipse_points(pts)
+        if ell is not None:
+            cx, cy = ell["cx"], ell["cy"]
+            rx, ry = ell["rx"], ell["ry"]
+            rot = ell["rotation"]
+            if rx >= 4.0 and ry >= 4.0:
+                ell_area = math.pi * rx * ry
+                if abs(area - ell_area) / max(ell_area, 1e-6) < 0.04:
+                    ca, sa = math.cos(-rot), math.sin(-rot)
+                    max_norm_err = 0.0
+                    for px, py in pts:
+                        dx, dy = px - cx, py - cy
+                        ux = dx * ca - dy * sa
+                        uy = dx * sa + dy * ca
+                        rad = math.hypot(ux / rx, uy / ry)
+                        err = abs(rad - 1.0)
+                        if err > max_norm_err:
+                            max_norm_err = err
+                    if max_norm_err < 0.055:
+                        deg = math.degrees(rot)
+                        if abs(deg) < 0.15 or abs(rx - ry) / max(rx, ry) < 0.02:
+                            return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" fill="{fill}"/>'
+                        return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" transform="rotate({deg:.2f} {cx:.2f} {cy:.2f})" fill="{fill}"/>'
 
     # Axis-aligned rectangle check (strict 97% area fill & 1.5px perimeter tolerance)
     tol = max(1.5, 0.02 * min(w, h))
@@ -299,19 +326,65 @@ def _subpath_within_bbox(
     return True
 
 
+def _fair_ring_preserve_corners(
+    ring: list[tuple[float, float]],
+    corner_angle: float = 38.0,
+    passes: int = 2,
+) -> list[tuple[float, float]]:
+    """Volume-preserving Taubin fairing on smooth contour runs; sharp corners stay pinned."""
+    n = len(ring)
+    if n < 8 or passes <= 0:
+        return ring
+
+    cos_thresh = math.cos(math.radians(180.0 - corner_angle))
+    pinned = [False] * n
+    for i in range(n):
+        p_prev = ring[(i - 1) % n]
+        p_curr = ring[i]
+        p_next = ring[(i + 1) % n]
+        v1x, v1y = p_prev[0] - p_curr[0], p_prev[1] - p_curr[1]
+        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+        l1 = math.hypot(v1x, v1y)
+        l2 = math.hypot(v2x, v2y)
+        if l1 < 1e-6 or l2 < 1e-6:
+            pinned[i] = True
+            continue
+        dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
+        if dot > cos_thresh:
+            pinned[i] = True
+
+    pts = list(ring)
+    for _ in range(passes):
+        for weight in (0.45, -0.47):
+            nxt = list(pts)
+            for i in range(n):
+                if pinned[i]:
+                    continue
+                px = 0.5 * (pts[(i - 1) % n][0] + pts[(i + 1) % n][0])
+                py = 0.5 * (pts[(i - 1) % n][1] + pts[(i + 1) % n][1])
+                nxt[i] = (
+                    pts[i][0] + weight * (px - pts[i][0]),
+                    pts[i][1] + weight * (py - pts[i][1]),
+                )
+            pts = nxt
+    return pts
+
+
 def _refine_subpaths_adaptive(
     item: _PathItem,
     curve_tol: float,
 ) -> tuple[Subpath, ...] | None:
-    """Apply Schneider cubic Bezier fitting with adaptive tolerance per shape scale."""
+    """Apply corner-preserving Taubin fairing + Schneider cubic Bezier fitting."""
     if curve_tol <= 0.0 or item.has_transform:
         return None
 
     thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
     if item.area < 250.0 or thickness < 3.0:
         local_tol = curve_tol * 0.45
+        fair_passes = 1 if item.area >= 40.0 else 0
     else:
-        local_tol = curve_tol * 0.65
+        local_tol = curve_tol * 0.70
+        fair_passes = 2
 
     margin = max(2.0, 4.0 * local_tol)
     new_subpaths: list[Subpath] = []
@@ -322,8 +395,9 @@ def _refine_subpaths_adaptive(
             new_subpaths.append(sp)
             continue
         ring_box = _ring_bbox(ring)
-        fitted = fit_ring_subpath(ring, tol=local_tol, corner_angle=35.0)
-        if fitted and len(fitted) <= int(len(sp) * 0.8) and _subpath_within_bbox(fitted, ring_box, margin):
+        faired = _fair_ring_preserve_corners(ring, corner_angle=38.0, passes=fair_passes)
+        fitted = fit_ring_subpath(faired, tol=local_tol, corner_angle=35.0)
+        if fitted and len(fitted) <= int(len(sp) * 0.90) and _subpath_within_bbox(fitted, ring_box, margin):
             new_subpaths.append(fitted)
             changed = True
         else:
@@ -377,13 +451,18 @@ def polish_svg(
     curve_tol = profile.curve_tol if profile else 0.5
     do_primitives = profile.fit_primitives if profile else True
 
-    # Stage 1: Intelligent area + perceptual-contrast noise filtering
+    # Stage 1: Intelligent area + perceptual-contrast noise filtering + border sliver cleanup
     kept: list[_PathItem] = []
     prune_allowed = len(parsed_items) > 4
+    border_prune = len(parsed_items) > 10
     for it in parsed_items:
         span_x = it.bbox[2] - it.bbox[0]
         span_y = it.bbox[3] - it.bbox[1]
         if prune_allowed and span_x < 1.5 and span_y < 1.5:
+            continue
+        if border_prune and it.area < 8.0 and (
+            it.bbox[0] <= 1.0 or it.bbox[1] <= 1.0 or it.bbox[2] >= width - 1.0 or it.bbox[3] >= height - 1.0
+        ):
             continue
         if prune_allowed and it.area < min_speckle_area:
             c_parsed = parse_color(it.fill)

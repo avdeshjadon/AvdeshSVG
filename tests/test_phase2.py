@@ -148,3 +148,40 @@ def test_api_convert_accepts_profile_and_overrides():
     assert payload["svg"].startswith("<svg")
     assert payload["path_count"] >= 1
     assert "hybrid-logo" in payload["device"]
+
+
+def test_ellipse_primitive_conversion():
+    pts = []
+    ang = math.radians(20.0)
+    ca, sa = math.cos(ang), math.sin(ang)
+    for i in range(48):
+        t = 2.0 * math.pi * i / 48.0
+        ex, ey = 60.0 * math.cos(t), 35.0 * math.sin(t)
+        pts.append((150.0 + ex * ca - ey * sa, 120.0 + ex * sa + ey * ca))
+    d = "M " + " L ".join(f"{x:.2f} {y:.2f}" for x, y in pts) + " Z"
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="240">'
+        f'<path d="{d}" fill="#2E3444"/>'
+        "</svg>"
+    )
+    prof = analyze_image(Image.new("RGB", (300, 240), (255, 255, 255)), profile_name="logo")
+    polished, _, count = polish_svg(svg, 300, 240, profile=prof)
+    assert count == 1
+    assert "<ellipse" in polished
+    assert "rotate(" in polished
+
+
+def test_transparent_alpha_dehalo_preserves_transparency_without_white_halo():
+    # Dark ring on transparent background with white-blended semi-transparent edge pixels
+    img = Image.new("RGBA", (128, 128), (255, 255, 255, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([24, 24, 104, 104], fill=(25, 30, 45, 255))
+    # Simulate 1px white-blended anti-aliased halo at alpha=160
+    draw.ellipse([23, 23, 105, 105], outline=(160, 165, 175, 160), width=1)
+
+    res = VectorizePipeline().run(_png_bytes(img), profile_name="logo")
+    assert res["has_alpha"] is True
+    svg = res["svg"].lower()
+    assert "#ffffff" not in svg
+    assert "#fefefe" not in svg
+

@@ -95,6 +95,63 @@ def _clean_isolated_pixels(tensor: torch.Tensor) -> torch.Tensor:
     return torch.where(min_dist > 0.06, median_val, tensor)
 
 
+def _shock_edge_snap(tensor: torch.Tensor, strength: float = 0.55) -> torch.Tensor:
+    """Coherent shock filter that sharpens anti-aliased edge ramps without moving contours."""
+    h, w = tensor.shape[2], tensor.shape[3]
+    lum = 0.299 * tensor[:, 0:1] + 0.587 * tensor[:, 1:2] + 0.114 * tensor[:, 2:3]
+
+    pad_l = F.pad(lum, (1, 1, 1, 1), mode="reflect")
+    nbr_l = pad_l.unfold(2, 3, 1).unfold(3, 3, 1).reshape(1, 1, h, w, 9)
+
+    pad_c = F.pad(tensor, (1, 1, 1, 1), mode="reflect")
+    nbr_c = pad_c.unfold(2, 3, 1).unfold(3, 3, 1).reshape(1, 3, h, w, 9)
+
+    max_idx = nbr_l.argmax(dim=4, keepdim=True)
+    min_idx = nbr_l.argmin(dim=4, keepdim=True)
+    rgb_max = torch.gather(nbr_c, 4, max_idx.expand(1, 3, h, w, 1)).squeeze(4)
+    rgb_min = torch.gather(nbr_c, 4, min_idx.expand(1, 3, h, w, 1)).squeeze(4)
+
+    spread = nbr_l.max(dim=4).values - nbr_l.min(dim=4).values
+    lap = nbr_l.mean(dim=4) - lum
+    is_aa_edge = (spread > 0.08) & (spread < 0.70)
+
+    target = torch.where(lap < 0.0, rgb_max, rgb_min)
+    snapped = tensor + strength * (target - tensor)
+    return torch.where(is_aa_edge, snapped, tensor)
+
+
+def _dehalo_alpha_rgb(rgb_np: np.ndarray, alpha_np: np.ndarray, passes: int = 2) -> np.ndarray:
+    """Bleed opaque foreground RGB into semi-transparent edge pixels to prevent white halos."""
+    out = rgb_np.astype(np.float32, copy=True)
+    opaque = alpha_np >= 245
+    if not np.any(opaque):
+        return rgb_np
+    for _ in range(passes):
+        need = ~opaque
+        if not np.any(need):
+            break
+        acc = np.zeros_like(out)
+        cnt = np.zeros(alpha_np.shape, dtype=np.float32)
+        h, w = alpha_np.shape
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                sy0, sy1 = max(0, -dy), h - max(0, dy)
+                sx0, sx1 = max(0, -dx), w - max(0, dx)
+                ty0, ty1 = max(0, dy), h - max(0, -dy)
+                tx0, tx1 = max(0, dx), w - max(0, -dx)
+                m = opaque[sy0:sy1, sx0:sx1]
+                acc[ty0:ty1, tx0:tx1][m] += out[sy0:sy1, sx0:sx1][m]
+                cnt[ty0:ty1, tx0:tx1][m] += 1.0
+        fill_mask = need & (cnt > 0)
+        if not np.any(fill_mask):
+            break
+        out[fill_mask] = acc[fill_mask] / cnt[fill_mask, None]
+        opaque = opaque | fill_mask
+    return np.clip(out, 0, 255).round().astype(np.uint8)
+
+
 def preprocess_with_vision_ai(
     rgb: Image.Image,
     alpha: Image.Image | None,
@@ -113,6 +170,10 @@ def preprocess_with_vision_ai(
             alpha = alpha.resize((target_w, target_h), resample=resample_mode)
 
     img_np = np.array(rgb, dtype=np.uint8, copy=True)
+    if alpha is not None:
+        alpha_np_raw = np.asarray(alpha, dtype=np.uint8)
+        img_np = _dehalo_alpha_rgb(img_np, alpha_np_raw, passes=2)
+
     device = _select_compute_device()
     tensor = torch.from_numpy(img_np).permute(2, 0, 1).unsqueeze(0).float().to(device) / 255.0
 
@@ -125,6 +186,8 @@ def preprocess_with_vision_ai(
             )
         if is_low_res:
             tensor = _clean_isolated_pixels(tensor)
+        if profile.kind in ("logo", "line_art", "illustration"):
+            tensor = _shock_edge_snap(tensor, strength=0.50 if profile.kind == "illustration" else 0.60)
 
     out_np = (
         tensor.squeeze(0).permute(1, 2, 0).clamp(0.0, 1.0).cpu() * 255.0

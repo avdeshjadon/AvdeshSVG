@@ -52,7 +52,7 @@ def _build_profile(
             width=w,
             height=h,
             upscale_factor=upscale_factor,
-            bilateral_passes=1 if is_low_res else 0,
+            bilateral_passes=1 if max(w, h) < 1400 else 0,
             sigma_color=0.04,
             filter_speckle=6 * area_scale,
             color_precision=6,
@@ -98,7 +98,7 @@ def _build_profile(
             width=w,
             height=h,
             upscale_factor=upscale_factor,
-            bilateral_passes=1 if is_low_res else 0,
+            bilateral_passes=1 if max(w, h) < 1400 else 0,
             sigma_color=0.04,
             filter_speckle=3 * area_scale,
             color_precision=7,
@@ -166,7 +166,7 @@ def analyze_image(
     low_chroma_ratio = float((chroma <= 24).mean())
     dark_stroke_ratio = float((raw_arr.mean(axis=2) < 120).mean())
 
-    upscale_factor = 2 if max_dim < 900 else 1
+    upscale_factor = 2 if max_dim < 1200 else 1
     is_low_res = max_dim < 600
 
     if profile_name and profile_name in PROFILE_NAMES:
