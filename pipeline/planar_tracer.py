@@ -74,15 +74,28 @@ def _rgb_to_lab_arr(rgb: np.ndarray) -> np.ndarray:
     return np.stack([L, a, b], axis=-1)
 
 
+def _smooth_for_quantization(rgb: np.ndarray) -> np.ndarray:
+    """Edge-preserving bilateral smoothing to eliminate JPEG/gradient fragmentation."""
+    try:
+        import cv2
+        # Two fast bilateral passes flatten flat/gradient noise while keeping sharp edges crisp
+        s1 = cv2.bilateralFilter(rgb, d=7, sigmaColor=28, sigmaSpace=7)
+        return cv2.bilateralFilter(s1, d=5, sigmaColor=22, sigmaSpace=5)
+    except Exception:
+        from PIL import ImageFilter
+        return np.asarray(Image.fromarray(rgb, mode="RGB").filter(ImageFilter.MedianFilter(size=3)), dtype=np.uint8)
+
+
 def build_region_label_map(
     rgba: Image.Image,
     profile: ImageProfile,
+    grad_map: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict[int, tuple[int, int, int]], dict[int, int]]:
-    """Quantize foreground pixels, merge perceptually close colors, and label connected regions.
+    """Quantize using low-gradient interior pixels so anti-aliased fringes don't create fake colors.
 
     Returns:
         labels: (H, W) int32 array where 0 = transparent background, 1..K = contiguous regions.
-        region_colors: dict mapping region_id -> (r, g, b) sampled from original image.
+        region_colors: dict mapping region_id -> canonical palette (r, g, b).
         region_areas: dict mapping region_id -> pixel area.
     """
     arr = np.asarray(rgba.convert("RGBA"), dtype=np.uint8)
@@ -93,52 +106,92 @@ def build_region_label_map(
     if not np.any(fg_mask):
         return np.zeros((h, w), dtype=np.int32), {}, {}
 
-    max_colors = max(4, min(128, int(getattr(profile, "max_colors", 32) or 32)))
+    scale = max(0.6, min(4.0, max(w, h) / 1000.0))
+    prof_max = int(getattr(profile, "max_colors", 48) or 48)
+    max_colors = max(12, min(48, prof_max))
     delta_e_thresh = max(1.0, float(getattr(profile, "delta_e_threshold", 2.0) or 2.0))
-    # Slightly higher merge threshold for quantization cleanup
-    merge_de = max(2.2, delta_e_thresh * 1.4)
+    merge_de = max(9.0, delta_e_thresh * 5.5)
 
-    # Quantize RGB using Pillow's fast C MedianCut (zero dithering)
-    pil_rgb = Image.fromarray(rgb, mode="RGB")
-    q_img = pil_rgb.quantize(colors=max_colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
-    q_idx = np.asarray(q_img, dtype=np.int32)
-    raw_pal = np.asarray(q_img.getpalette(), dtype=np.uint8).reshape(-1, 3)
+    # Edge-preserving pre-smooth before quantization
+    smooth_rgb = _smooth_for_quantization(rgb)
+    if grad_map is None:
+        grad_map = compute_gradient_map(rgb)
 
-    # Compute actual mean RGB from original foreground pixels per palette bin
-    fg_bins = np.unique(q_idx[fg_mask])
-    bin_means: dict[int, np.ndarray] = {}
-    bin_counts: dict[int, int] = {}
-    for b in fg_bins:
-        m = fg_mask & (q_idx == b)
-        cnt = int(m.sum())
-        if cnt > 0:
-            bin_means[int(b)] = rgb[m].mean(axis=0)
-            bin_counts[int(b)] = cnt
+    # Extract palette ONLY from flat interior pixels (ignores anti-aliased border mixtures!)
+    fg_grads = grad_map[fg_mask]
+    g_thresh = float(np.percentile(fg_grads, 65)) if fg_grads.size > 0 else 15.0
+    interior_mask = fg_mask & (grad_map <= max(10.0, g_thresh))
+    if int(interior_mask.sum()) < 64:
+        interior_mask = fg_mask
 
-    # Merge perceptually similar palette bins (CIELAB dE < merge_de)
-    ordered_bins = sorted(bin_means.keys(), key=lambda k: -bin_counts[k])
-    remap_bin: dict[int, int] = {}
-    kept_labs: list[tuple[int, np.ndarray]] = []
-    for b in ordered_bins:
-        lab = _rgb_to_lab_arr(bin_means[b][None, :].astype(np.uint8))[0]
-        merged_into = -1
-        for kb, klab in kept_labs:
-            if float(np.linalg.norm(lab - klab)) <= merge_de:
-                merged_into = kb
-                break
-        if merged_into != -1:
-            remap_bin[b] = merged_into
-        else:
-            remap_bin[b] = b
-            kept_labs.append((b, lab))
+    # Color-cube balanced sampling: cap each 16x16x16 RGB bucket so small distinct
+    # colors (e.g. red roof lights) are never drowned out by large background/body colors.
+    interior_pixels = smooth_rgb[interior_mask]
+    buckets = (interior_pixels // 16).astype(np.int32)
+    b_keys = buckets[:, 0] * 256 + buckets[:, 1] * 16 + buckets[:, 2]
+    order_b = np.argsort(b_keys, kind="mergesort")
+    sorted_keys = b_keys[order_b]
+    sorted_pix = interior_pixels[order_b]
+    uniq_k, starts, counts_k = np.unique(sorted_keys, return_index=True, return_counts=True)
+    balanced_chunks: list[np.ndarray] = []
+    for st, cnt_k in zip(starts.tolist(), counts_k.tolist()):
+        if cnt_k < 8:
+            continue
+        take = min(cnt_k, 128)
+        stride_k = max(1, cnt_k // take)
+        balanced_chunks.append(sorted_pix[st : st + cnt_k : stride_k][:take])
+    balanced_pix = np.vstack(balanced_chunks) if balanced_chunks else interior_pixels[:4096]
 
-    lut = np.zeros(len(raw_pal) + 1, dtype=np.int32)
-    for b, target in remap_bin.items():
-        lut[b] = target + 1  # reserve 0 for transparent background
-    color_ids = np.where(fg_mask, lut[q_idx], 0)
+    side = int(math.ceil(math.sqrt(len(balanced_pix))))
+    padded = np.zeros((side * side, 3), dtype=np.uint8)
+    padded[: len(balanced_pix)] = balanced_pix
+    if len(balanced_pix) < side * side:
+        padded[len(balanced_pix) :] = balanced_pix[0]
+    sample_img = Image.fromarray(padded.reshape(side, side, 3), mode="RGB")
+    q_sample = sample_img.quantize(colors=max_colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    raw_pal = np.asarray(q_sample.getpalette(), dtype=np.uint8).reshape(-1, 3)
+    s_idx = np.asarray(q_sample, dtype=np.int32).ravel()[: len(balanced_pix)]
+    uniq_b, counts_b = np.unique(s_idx, return_counts=True)
+
+    # Merge perceptually similar palette bins (CIELAB dE <= merge_de)
+    ordered = sorted(zip(uniq_b.tolist(), counts_b.tolist()), key=lambda kv: -kv[1])
+    kept_labs: list[np.ndarray] = []
+    kept_rgbs: list[tuple[int, int, int]] = []
+    for b, cnt in ordered:
+        if cnt < 2:
+            continue
+        c_rgb = raw_pal[b]
+        lab = _rgb_to_lab_arr(c_rgb[None, :])[0]
+        if any(float(np.linalg.norm(lab - klab)) <= merge_de for klab in kept_labs):
+            continue
+        kept_labs.append(lab)
+        kept_rgbs.append((int(c_rgb[0]), int(c_rgb[1]), int(c_rgb[2])))
+
+    if not kept_rgbs:
+        c0 = raw_pal[0]
+        kept_rgbs = [(int(c0[0]), int(c0[1]), int(c0[2]))]
+
+    # Assign every foreground pixel to its nearest kept canonical color (vectorized)
+    pal_arr = np.asarray(kept_rgbs, dtype=np.float32)  # (K, 3)
+    fg_vals = smooth_rgb[fg_mask].astype(np.float32)  # (N_fg, 3)
+    # Chunked nearest-palette lookup to keep memory low
+    nearest = np.empty(len(fg_vals), dtype=np.int32)
+    chunk = 131072
+    for start in range(0, len(fg_vals), chunk):
+        sl = fg_vals[start : start + chunk]
+        d2 = ((sl[:, None, :] - pal_arr[None, :, :]) ** 2).sum(axis=2)
+        nearest[start : start + chunk] = np.argmin(d2, axis=1) + 1  # 1..K
+
+    color_ids = np.zeros((h, w), dtype=np.int32)
+    color_ids[fg_mask] = nearest
+
+    # Morphological majority clean on color_ids to remove 1px anti-aliased fringe ribbons
+    color_ids = ndimage.median_filter(color_ids, size=3)
+    color_ids = np.where(fg_mask, color_ids, 0)
 
     # Connected-component labeling per unique color_id (4-connectivity)
     labels = np.zeros((h, w), dtype=np.int32)
+    region_color_id: dict[int, int] = {}
     next_id = 1
     struct4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
     for cid in np.unique(color_ids):
@@ -147,21 +200,25 @@ def build_region_label_map(
         comp, num = ndimage.label(color_ids == cid, structure=struct4)
         nz = comp > 0
         labels[nz] = comp[nz] + (next_id - 1)
+        for k in range(next_id, next_id + num):
+            region_color_id[k] = int(cid)
         next_id += num
 
     if next_id <= 1:
         return labels, {}, {}
 
-    # Compute area per region via bincount
+    # Resolution-aware speckle threshold (eliminates anti-aliased border fragments)
     areas = np.bincount(labels.ravel())
-    min_speckle = max(2, int(round(float(getattr(profile, "min_speckle_area", 4.0) or 4.0))))
+    base_speckle = float(getattr(profile, "min_speckle_area", 4.0) or 4.0)
+    min_speckle = max(24, int(round(base_speckle * scale * scale * 9.0)))
 
-    # Absorb tiny speckles into their dominant 4-neighbor region
-    small_ids = np.where((areas > 0) & (areas < min_speckle))[0]
-    small_ids = small_ids[small_ids != 0]
-    if small_ids.size > 0:
+    # Absorb tiny speckles into their dominant FOREGROUND 4-neighbor (c > 0, never punch holes!)
+    for _ in range(3):
+        small_ids = np.where((areas > 0) & (areas < min_speckle))[0]
+        small_ids = small_ids[small_ids != 0]
+        if small_ids.size == 0:
+            break
         is_small = np.isin(labels, small_ids)
-        # 4-neighbor majority via shifts
         up = np.roll(labels, 1, axis=0)
         dn = np.roll(labels, -1, axis=0)
         lf = np.roll(labels, 1, axis=1)
@@ -169,38 +226,28 @@ def build_region_label_map(
         ys, xs = np.where(is_small)
         for y, x in zip(ys.tolist(), xs.tolist()):
             cands = [int(up[y, x]), int(dn[y, x]), int(lf[y, x]), int(rt[y, x])]
-            valid = [c for c in cands if c != labels[y, x] and areas[c] >= min_speckle]
+            valid = [c for c in cands if c > 0 and c != labels[y, x] and areas[c] >= min_speckle]
             if valid:
-                # Pick most frequent valid neighbor
                 labels[y, x] = max(set(valid), key=valid.count)
             else:
-                # Fallback: any different neighbor or background
-                diff = [c for c in cands if c != labels[y, x]]
-                labels[y, x] = diff[0] if diff else 0
-
-        # Re-compact IDs and recompute areas
+                diff = [c for c in cands if c > 0 and c != labels[y, x]]
+                if diff:
+                    labels[y, x] = max(set(diff), key=diff.count)
         areas = np.bincount(labels.ravel())
 
-    # Sample exact mean RGB from original image per surviving region
+    # Assign each surviving region its CANONICAL palette color
     region_colors: dict[int, tuple[int, int, int]] = {}
     region_areas: dict[int, int] = {}
-    unique_ids = np.unique(labels)
-    # Vectorized sum per label for speed
-    r_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 0].ravel())
-    g_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 1].ravel())
-    b_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 2].ravel())
-    for rid in unique_ids.tolist():
+    for rid in np.unique(labels).tolist():
         if rid == 0:
             continue
         cnt = int(areas[rid])
         if cnt <= 0:
             continue
-        region_areas[rid] = cnt
-        region_colors[rid] = (
-            int(round(r_sum[rid] / cnt)),
-            int(round(g_sum[rid] / cnt)),
-            int(round(b_sum[rid] / cnt)),
-        )
+        cid = region_color_id.get(rid, 0)
+        if 1 <= cid <= len(kept_rgbs):
+            region_areas[rid] = cnt
+            region_colors[rid] = kept_rgbs[cid - 1]
 
     return labels, region_colors, region_areas
 
@@ -352,7 +399,7 @@ def _fit_open_chain(
     step = max(1.0, 1.35 * scale)
     arr = np.asarray(work, dtype=np.float64)
     resamp, length = _resample_open(arr, step)
-    eff_sigma = (smooth_sigma * 0.55 if grad_map is not None else smooth_sigma) * scale
+    eff_sigma = (smooth_sigma * 0.85 if grad_map is not None else smooth_sigma) * scale
     sg = min(eff_sigma, length / 6.0)
     sm_arr = _smooth_polyline(resamp, sg, step, closed=False)
     sm = [(float(x), float(y)) for x, y in sm_arr]
@@ -399,7 +446,7 @@ def _fit_closed_chain(
     step = max(1.0, 1.35 * scale)
     min_arm = max(5.0 * scale, 6.0)
     corners = macro_corner_indices(work, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
-    eff_sigma = (smooth_sigma * 0.55 if grad_map is not None else smooth_sigma) * scale
+    eff_sigma = (smooth_sigma * 0.80 if grad_map is not None else smooth_sigma) * scale
     sm, sm_corners = smooth_ring(work, corners, eff_sigma, step)
     sm, sm_corners = lock_straight_runs(
         sm,
