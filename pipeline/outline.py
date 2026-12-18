@@ -98,9 +98,10 @@ def macro_corner_indices(
     if total < 6.0 * min_arm:
         return []
 
+    t_tight = _turn_angles(ext, cum, n, max(2.0, 0.45 * min_arm))
     t1 = _turn_angles(ext, cum, n, min_arm)
     t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 8.0 * min_arm else t1
-    cand = np.where((t1 >= corner_angle) & (t2 >= 0.7 * corner_angle))[0]
+    cand = np.where((t_tight >= 0.60 * corner_angle) & (t1 >= corner_angle) & (t2 >= 0.7 * corner_angle))[0]
     if cand.size == 0:
         return []
 

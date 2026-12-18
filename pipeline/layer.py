@@ -136,13 +136,13 @@ def try_convert_primitive(
                             f'transform="rotate({deg:.2f} {cx:.2f} {cy:.2f})" fill="{fill}"{extra}/>'
                         )
 
-    # Axis-aligned rectangle check (strict 97% area fill & 1.5px perimeter tolerance)
-    tol = max(1.5, 0.02 * min(w, h))
+    # Axis-aligned rectangle check (strict 98.5% area fill so rounded rects stay curved)
+    tol = max(1.2, 0.015 * min(w, h))
     on_perimeter = all(
         min(abs(px - min_x), abs(px - max_x), abs(py - min_y), abs(py - max_y)) <= tol
         for px, py in pts
     )
-    if on_perimeter and area >= 0.97 * w * h:
+    if on_perimeter and area >= 0.985 * w * h:
         return f'<rect x="{min_x:.2f}" y="{min_y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="{fill}"{extra}/>'
 
     return None

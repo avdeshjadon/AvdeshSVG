@@ -180,7 +180,7 @@ def polish_svg(
 
     if use_shared and 2 <= len(graph_rings) <= 2500:
         graph_rings, graph_corners, _ = build_shared_boundary_graph(
-            graph_rings, graph_corners, snap_tol=1.6 * scale, junction_tol=2.4 * scale
+            graph_rings, graph_corners, snap_tol=1.1 * scale, junction_tol=1.8 * scale
         )
 
     # Stage 4: Cubic Bezier fitting & gradient synthesis

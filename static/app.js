@@ -45,6 +45,7 @@
     selectionReadout: $('#selection-readout'),
     paletteList: $('#palette-list'),
     paletteCount: $('#palette-count'),
+    leftLayersList: $('#left-layers-list'),
     regionList: $('#region-list'),
     regionCount: $('#region-count'),
     regionInfo: $('#region-info'),
@@ -258,18 +259,35 @@
   }
 
   // --- Layers (Regions) ----------------------------------------------------
+  function bindLayerRowEvents(container) {
+    $$('.region-row', container).forEach(row => {
+      const rid = row.dataset.rid;
+      row.addEventListener('click', ev => selectRegions([rid], ev.shiftKey ? 'toggle' : 'replace'));
+      row.addEventListener('mouseenter', () => {
+        const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
+        if (pathEl) pathEl.classList.add('selected');
+      });
+      row.addEventListener('mouseleave', () => {
+        const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
+        if (pathEl && !state.selection.has(rid)) pathEl.classList.remove('selected');
+      });
+    });
+  }
+
   function renderRegions() {
     if (!state.doc) return;
     const regions = state.doc.regions;
     els.regionCount.textContent = String(regions.length);
     if (!regions.length) {
-      els.regionList.innerHTML = '<p class="empty-note">No layers in this document.</p>';
+      const emptyHtml = '<p class="empty-note">No layers in this document.</p>';
+      els.regionList.innerHTML = emptyHtml;
+      if (els.leftLayersList) els.leftLayersList.innerHTML = emptyHtml;
     } else {
       const total = regions.length;
       const ordered = regions.slice().reverse();
       const docW = state.doc.width || 100;
       const docH = state.doc.height || 100;
-      els.regionList.innerHTML = ordered.map((r, i) => {
+      const html = ordered.map((r, i) => {
         const isGrad = String(r.fill || '').toLowerCase().startsWith('url(');
         const bb = Array.isArray(r.bbox) && r.bbox.length === 4 ? r.bbox : [0, 0, docW, docH];
         const pad = Math.max(2, Math.max(bb[2] - bb[0], bb[3] - bb[1]) * 0.12);
@@ -292,18 +310,12 @@
           </div>
         </div>`;
       }).join('');
-      $$('.region-row', els.regionList).forEach(row => {
-        const rid = row.dataset.rid;
-        row.addEventListener('click', ev => selectRegions([rid], ev.shiftKey ? 'toggle' : 'replace'));
-        row.addEventListener('mouseenter', () => {
-          const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
-          if (pathEl) pathEl.classList.add('selected');
-        });
-        row.addEventListener('mouseleave', () => {
-          const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
-          if (pathEl && !state.selection.has(rid)) pathEl.classList.remove('selected');
-        });
-      });
+      els.regionList.innerHTML = html;
+      bindLayerRowEvents(els.regionList);
+      if (els.leftLayersList) {
+        els.leftLayersList.innerHTML = html;
+        bindLayerRowEvents(els.leftLayersList);
+      }
     }
     renderRegionInfo();
     updateToolbar();
@@ -1091,6 +1103,21 @@
     if (!ev.dataTransfer || !ev.dataTransfer.files || !ev.dataTransfer.files.length) return;
     ev.preventDefault();
     convertFile(ev.dataTransfer.files[0]);
+  });
+
+  // Left panel Palette / Layers switch
+  $$('#left-switch button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      $$('#left-switch button').forEach(b => b.classList.toggle('active', b === btn));
+      const isLayers = btn.dataset.left === 'layers';
+      els.paletteList.hidden = isLayers;
+      if (els.leftLayersList) els.leftLayersList.hidden = !isLayers;
+      if (state.doc) {
+        els.paletteCount.textContent = isLayers
+          ? String(state.doc.regions.length)
+          : String((state.palette || []).filter(e => !e.is_gradient).length);
+      }
+    });
   });
 
   // Analyzer Tuning controls

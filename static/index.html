@@ -35,11 +35,17 @@
     <aside class="panel left-panel">
       <section class="panel-section">
         <div class="section-head">
-          <h2>Palette</h2>
+          <div class="segmented mini" id="left-switch" role="group" aria-label="Left panel view">
+            <button type="button" data-left="palette" class="active">Palette</button>
+            <button type="button" data-left="layers">Layers</button>
+          </div>
           <span id="palette-count" class="badge">0</span>
         </div>
         <div id="palette-list" class="palette-list">
           <p class="empty-note">Convert an image to inspect its color palette.</p>
+        </div>
+        <div id="left-layers-list" class="region-list compact" hidden>
+          <p class="empty-note">No layers yet.</p>
         </div>
         <div class="control-grid">
           <label class="field-label" for="selected-color">Selected fill</label>
