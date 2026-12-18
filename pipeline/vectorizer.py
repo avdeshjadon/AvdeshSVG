@@ -1,6 +1,8 @@
-"""Rust VTracer Bezier spline fitting with RGBA transparency support."""
+"""Rust VTracer Bezier spline fitting with real-time path streaming."""
 
 from __future__ import annotations
+
+from typing import Callable
 
 from PIL import Image
 import vtracer
@@ -9,10 +11,8 @@ from pipeline.analyzer import ImageProfile
 from pipeline.geometry import polish_svg
 
 
-def vectorize_image(cleaned_rgba: Image.Image, profile: ImageProfile) -> tuple[str, list[str], int]:
-    """Run Rust VTracer stacked spline fitting on the pre-cleaned RGBA image."""
-    rgba = cleaned_rgba.convert("RGBA")
-    config = vtracer.Config(
+def _build_config(profile: ImageProfile) -> vtracer.Config:
+    return vtracer.Config(
         hierarchical="stacked",
         mode="spline",
         filter_speckle=profile.filter_speckle,
@@ -27,5 +27,29 @@ def vectorize_image(cleaned_rgba: Image.Image, profile: ImageProfile) -> tuple[s
         max_colors=profile.max_colors,
         optimize=2,
     )
-    raw_svg = vtracer.convert_pixels(rgba.tobytes(), rgba.width, rgba.height, config=config)
+
+
+def vectorize_image(cleaned_rgba: Image.Image, profile: ImageProfile) -> tuple[str, list[str], int]:
+    """Run Rust VTracer stacked spline fitting on the pre-cleaned RGBA image."""
+    rgba = cleaned_rgba.convert("RGBA")
+    raw_svg = vtracer.convert_pixels(rgba.tobytes(), rgba.width, rgba.height, config=_build_config(profile))
+    return polish_svg(raw_svg, rgba.width, rgba.height)
+
+
+def vectorize_image_stream(
+    cleaned_rgba: Image.Image,
+    profile: ImageProfile,
+    on_progress: Callable[[str, float], None] | None = None,
+    on_path: Callable[[str], None] | None = None,
+) -> tuple[str, list[str], int]:
+    """Run Rust VTracer and stream each shape XML immediately as it is composed."""
+    rgba = cleaned_rgba.convert("RGBA")
+    raw_svg = vtracer.convert_pixels_stream(
+        rgba.tobytes(),
+        rgba.width,
+        rgba.height,
+        config=_build_config(profile),
+        on_progress=on_progress,
+        on_path=on_path,
+    )
     return polish_svg(raw_svg, rgba.width, rgba.height)

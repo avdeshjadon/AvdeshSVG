@@ -286,10 +286,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
       padding: 12px;
     }
 
-    .stage img, .stage svg {
+    .stage img {
       max-width: 100%;
       max-height: 100%;
       object-fit: contain;
+    }
+
+    .stage svg {
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      max-height: 100%;
+      display: block;
     }
 
     .stage-placeholder {
@@ -395,7 +403,9 @@ HTML_PAGE = r"""<!DOCTYPE html>
         </div>
         <div class="stage" id="svgStage">
           <span class="stage-placeholder" id="svgPlaceholder">Generated vector preview will appear here.</span>
-          <div id="svgRender" style="width:100%;height:100%;display:none;align-items:center;justify-content:center;"></div>
+          <div id="svgRender" style="width:100%;height:100%;display:none;align-items:center;justify-content:center;">
+            <svg id="liveSvg" xmlns="http://www.w3.org/2000/svg" shape-rendering="geometricPrecision"></svg>
+          </div>
           <pre id="svgCode" class="svg-code"></pre>
         </div>
         <div id="paletteBar" class="palette-bar"></div>
@@ -423,14 +433,15 @@ HTML_PAGE = r"""<!DOCTYPE html>
     const svgMeta = document.getElementById("svgMeta");
     const svgPlaceholder = document.getElementById("svgPlaceholder");
     const svgRender = document.getElementById("svgRender");
+    const liveSvg = document.getElementById("liveSvg");
     const svgCode = document.getElementById("svgCode");
 
     let selectedFile = null;
     let currentSvg = "";
     let showingCode = false;
     let objectUrl = null;
-    let svgObjectUrl = null;
     let activeController = null;
+    const svgParser = new DOMParser();
 
     function abortActiveConversion() {
       if (activeController) {
@@ -439,11 +450,41 @@ HTML_PAGE = r"""<!DOCTYPE html>
       }
     }
 
-    function renderSvgPreview(svgText) {
-      if (svgObjectUrl) URL.revokeObjectURL(svgObjectUrl);
-      const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
-      svgObjectUrl = URL.createObjectURL(blob);
-      svgRender.innerHTML = `<img src="${svgObjectUrl}" alt="Generated SVG preview" />`;
+    function initLiveSvg(width, height) {
+      liveSvg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      liveSvg.replaceChildren();
+      svgPlaceholder.style.display = "none";
+      if (!showingCode) {
+        svgRender.style.display = "flex";
+        svgCode.style.display = "none";
+      }
+    }
+
+    function appendLivePaths(pathItems) {
+      if (!pathItems || !pathItems.length) return;
+      const doc = svgParser.parseFromString(
+        `<svg xmlns="http://www.w3.org/2000/svg">${pathItems.join("")}</svg>`,
+        "image/svg+xml"
+      );
+      const frag = document.createDocumentFragment();
+      for (const node of Array.from(doc.documentElement.children)) {
+        frag.appendChild(document.importNode(node, true));
+      }
+      liveSvg.appendChild(frag);
+    }
+
+    function renderFinalSvg(svgText) {
+      const doc = svgParser.parseFromString(svgText, "image/svg+xml");
+      const root = doc.documentElement;
+      if (root && root.tagName.toLowerCase() === "svg") {
+        const vb = root.getAttribute("viewBox");
+        if (vb) liveSvg.setAttribute("viewBox", vb);
+        const frag = document.createDocumentFragment();
+        for (const node of Array.from(root.children)) {
+          frag.appendChild(document.importNode(node, true));
+        }
+        liveSvg.replaceChildren(frag);
+      }
     }
 
     function setStatus(label, tone = "mint") {
@@ -561,13 +602,23 @@ HTML_PAGE = r"""<!DOCTYPE html>
             if (!line.trim()) continue;
             const evt = JSON.parse(line);
 
-            if (evt.type === "status") {
+            if (evt.type === "init") {
+              initLiveSvg(evt.width, evt.height);
+            } else if (evt.type === "status") {
               setStatus("Vectorizing…", "sky");
               svgMeta.textContent = evt.message;
+            } else if (evt.type === "progress") {
+              const pct = Math.round((evt.fraction || 0) * 100);
+              const label = evt.phase === "segment" ? "Clustering" : evt.phase === "compose" ? "Tracing" : "Optimizing";
+              svgMeta.textContent = `${label} ${pct}%`;
+            } else if (evt.type === "paths") {
+              appendLivePaths(evt.items);
+              svgMeta.textContent = `Live · ${evt.count} paths · ${evt.elapsed_seconds}s`;
+              await new Promise((r) => requestAnimationFrame(r));
             } else if (evt.type === "done") {
               currentSvg = evt.svg;
               svgPlaceholder.style.display = "none";
-              renderSvgPreview(currentSvg);
+              renderFinalSvg(currentSvg);
               svgCode.textContent = currentSvg;
               if (!showingCode) {
                 svgRender.style.display = "flex";
@@ -636,16 +687,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
         URL.revokeObjectURL(objectUrl);
         objectUrl = null;
       }
-      if (svgObjectUrl) {
-        URL.revokeObjectURL(svgObjectUrl);
-        svgObjectUrl = null;
-      }
       dropTitle.textContent = "Drop an image here, or click to browse";
       rasterMeta.textContent = "No file selected";
       rasterStage.innerHTML = `<span class="stage-placeholder">Your uploaded PNG, JPG, or WebP will appear here.</span>`;
       svgMeta.textContent = "Waiting";
       svgPlaceholder.style.display = "block";
-      svgRender.innerHTML = "";
+      liveSvg.replaceChildren();
       svgRender.style.display = "none";
       svgCode.textContent = "";
       svgCode.style.display = "none";
