@@ -393,7 +393,6 @@ def _refine_subpaths_adaptive(
         local_tol = curve_tol * 0.90 * scale_boost
         fair_passes = 4
 
-    margin = max(2.5, 4.0 * local_tol)
     new_subpaths: list[Subpath] = []
     changed = False
     for sp, ring in zip(item.subpaths, item.rings):
@@ -402,10 +401,17 @@ def _refine_subpaths_adaptive(
             new_subpaths.append(sp)
             continue
         ring_box = _ring_bbox(ring)
+        box_span = max(ring_box[2] - ring_box[0], ring_box[3] - ring_box[1])
+        margin = max(4.0, min(16.0, 0.06 * box_span))
         faired = _fair_ring_preserve_corners(ring, corner_angle=36.0, passes=fair_passes)
         fitted = fit_ring_subpath(faired, tol=local_tol, corner_angle=35.0)
         if fitted and len(fitted) <= int(len(sp) * 0.92) and _subpath_within_bbox(fitted, ring_box, margin):
             new_subpaths.append(fitted)
+            changed = True
+            continue
+        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, corner_angle=35.0)
+        if fitted_tight and len(fitted_tight) <= int(len(sp) * 0.95) and _subpath_within_bbox(fitted_tight, ring_box, margin):
+            new_subpaths.append(fitted_tight)
             changed = True
         else:
             new_subpaths.append(sp)

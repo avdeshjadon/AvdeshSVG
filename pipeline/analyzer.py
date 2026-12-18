@@ -166,7 +166,7 @@ def analyze_image(
     low_chroma_ratio = float((chroma <= 24).mean())
     dark_stroke_ratio = float((raw_arr.mean(axis=2) < 120).mean())
 
-    upscale_factor = 2 if max_dim < 1200 else 1
+    upscale_factor = 2 if max_dim <= 1600 else 1
     is_low_res = max_dim < 600
 
     if profile_name and profile_name in PROFILE_NAMES:
