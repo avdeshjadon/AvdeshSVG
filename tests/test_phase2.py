@@ -185,3 +185,17 @@ def test_transparent_alpha_dehalo_preserves_transparency_without_white_halo():
     assert "#ffffff" not in svg
     assert "#fefefe" not in svg
 
+
+def test_api_profiles_endpoint_returns_analyzer_defaults():
+    client = TestClient(app)
+    resp = client.get("/api/profiles")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert set(PROFILE_NAMES).issubset(set(data["names"]))
+    for name in PROFILE_NAMES:
+        p = data["profiles"][name]
+        assert "smooth_sigma" in p
+        assert "curve_tol" in p
+        assert "layer_difference" in p
+        assert "color_precision" in p
+

@@ -20,6 +20,9 @@
     busy: false,
     drag: null,
     bgStroke: null,
+    lastFile: null,
+    tuneProfiles: {},
+    tuneCustomized: false,
   };
 
   const els = {
@@ -517,6 +520,7 @@
   async function convertFile(file) {
     if (!file) return;
     if (state.busy) return;
+    state.lastFile = file;
     state.busy = true;
     els.welcome.hidden = true;
     els.progress.hidden = false;
@@ -525,6 +529,13 @@
     updateProgress('Reading image…', '', 0.04);
     const fd = new FormData();
     fd.append('file', file, file.name || 'upload.png');
+    const tuneProf = $('#tune-profile') ? $('#tune-profile').value : 'auto';
+    if (tuneProf && tuneProf !== 'auto') {
+      fd.append('profile', tuneProf);
+    }
+    if (state.tuneCustomized) {
+      fd.append('overrides', JSON.stringify(readTuneOverrides()));
+    }
     try {
       const res = await fetch('/api/convert/stream', { method: 'POST', body: fd });
       if (!res.ok) {
@@ -556,6 +567,9 @@
       if (!doneEvent) throw new Error('Conversion ended without a result.');
       if (doneEvent.session_error) throw new Error(doneEvent.session_error);
       if (!doneEvent.session_id) throw new Error('Editing session was not created.');
+      if (doneEvent.device && $('#tune-active-profile')) {
+        $('#tune-active-profile').textContent = doneEvent.device;
+      }
       await loadSession(doneEvent.session_id);
       updateProgress('Ready', '', 1);
       els.progress.hidden = true;
@@ -992,6 +1006,146 @@
     ev.preventDefault();
     convertFile(ev.dataTransfer.files[0]);
   });
+
+  // Analyzer Tuning controls
+  const TUNE_SLIDERS = [
+    ['tune-smooth-sigma', 'val-smooth-sigma', 'smooth_sigma', v => Number(v).toFixed(1)],
+    ['tune-curve-tol', 'val-curve-tol', 'curve_tol', v => Number(v).toFixed(2)],
+    ['tune-color-precision', 'val-color-precision', 'color_precision', v => String(Math.round(Number(v)))],
+    ['tune-layer-diff', 'val-layer-diff', 'layer_difference', v => String(Math.round(Number(v)))],
+    ['tune-delta-e', 'val-delta-e', 'delta_e_threshold', v => Number(v).toFixed(1)],
+    ['tune-filter-speckle', 'val-filter-speckle', 'filter_speckle', v => String(Math.round(Number(v)))],
+    ['tune-bilateral-passes', 'val-bilateral-passes', 'bilateral_passes', v => String(Math.round(Number(v)))],
+    ['tune-sigma-color', 'val-sigma-color', 'sigma_color', v => Number(v).toFixed(3)],
+    ['tune-upscale', 'val-upscale', 'upscale_factor', v => Number(v) === 0 ? 'Auto' : `${Math.round(Number(v))}x`],
+  ];
+
+  function readTuneOverrides() {
+    const ov = {
+      smooth_sigma: Number($('#tune-smooth-sigma').value),
+      curve_tol: Number($('#tune-curve-tol').value),
+      color_precision: Math.round(Number($('#tune-color-precision').value)),
+      layer_difference: Math.round(Number($('#tune-layer-diff').value)),
+      delta_e_threshold: Number($('#tune-delta-e').value),
+      filter_speckle: Math.round(Number($('#tune-filter-speckle').value)),
+      bilateral_passes: Math.round(Number($('#tune-bilateral-passes').value)),
+      sigma_color: Number($('#tune-sigma-color').value),
+      fit_primitives: Boolean($('#tune-fit-primitives').checked),
+    };
+    const up = Math.round(Number($('#tune-upscale').value));
+    if (up > 0) ov.upscale_factor = up;
+    return ov;
+  }
+
+  function applyTunePreset(preset) {
+    if (!preset) return;
+    const setVal = (id, v) => { const el = $(`#${id}`); if (el && v != null) el.value = String(v); };
+    setVal('tune-smooth-sigma', preset.smooth_sigma);
+    setVal('tune-curve-tol', preset.curve_tol);
+    setVal('tune-color-precision', preset.color_precision);
+    setVal('tune-layer-diff', preset.layer_difference);
+    setVal('tune-delta-e', preset.delta_e_threshold);
+    setVal('tune-filter-speckle', preset.filter_speckle);
+    setVal('tune-bilateral-passes', preset.bilateral_passes);
+    setVal('tune-sigma-color', preset.sigma_color);
+    setVal('tune-upscale', 0);
+    if ($('#tune-fit-primitives') && preset.fit_primitives != null) {
+      $('#tune-fit-primitives').checked = Boolean(preset.fit_primitives);
+    }
+    TUNE_SLIDERS.forEach(([id, valId, , fmt]) => {
+      const el = $(`#${id}`);
+      const vel = $(`#${valId}`);
+      if (el && vel) vel.textContent = fmt(el.value);
+    });
+  }
+
+  async function revectorizeCurrent() {
+    if (state.busy) return;
+    let file = state.lastFile;
+    if (!file && state.sid) {
+      const resp = await fetch(`/api/sessions/${state.sid}/source`);
+      if (resp.ok) {
+        const blob = await resp.blob();
+        file = new File([blob], 'source.png', { type: blob.type || 'image/png' });
+        state.lastFile = file;
+      }
+    }
+    if (!file) {
+      showToast('Upload an image first to test tuning values.', true);
+      return;
+    }
+    await convertFile(file);
+  }
+
+  let tuneTimer = null;
+  function scheduleRevectorize() {
+    if (!$('#tune-auto-apply')?.checked) return;
+    if (!state.lastFile && !state.sid) return;
+    clearTimeout(tuneTimer);
+    tuneTimer = setTimeout(() => { revectorizeCurrent(); }, 320);
+  }
+
+  TUNE_SLIDERS.forEach(([id, valId, , fmt]) => {
+    const el = $(`#${id}`);
+    const vel = $(`#${valId}`);
+    if (!el) return;
+    el.addEventListener('input', () => {
+      state.tuneCustomized = true;
+      if (vel) vel.textContent = fmt(el.value);
+    });
+    el.addEventListener('change', () => {
+      state.tuneCustomized = true;
+      scheduleRevectorize();
+    });
+  });
+
+  $('#tune-fit-primitives')?.addEventListener('change', () => {
+    state.tuneCustomized = true;
+    scheduleRevectorize();
+  });
+
+  $('#tune-profile')?.addEventListener('change', () => {
+    const p = $('#tune-profile').value;
+    const preset = state.tuneProfiles[p === 'auto' ? 'illustration' : p];
+    if (preset) applyTunePreset(preset);
+    state.tuneCustomized = false;
+    scheduleRevectorize();
+  });
+
+  $('#tune-apply-btn')?.addEventListener('click', () => {
+    state.tuneCustomized = true;
+    revectorizeCurrent();
+  });
+
+  $('#tune-reset-btn')?.addEventListener('click', () => {
+    if ($('#tune-profile')) $('#tune-profile').value = 'auto';
+    applyTunePreset(state.tuneProfiles.illustration);
+    state.tuneCustomized = false;
+    scheduleRevectorize();
+  });
+
+  $('#tune-copy-btn')?.addEventListener('click', async () => {
+    const payload = JSON.stringify({
+      profile: $('#tune-profile')?.value || 'auto',
+      overrides: readTuneOverrides(),
+    }, null, 2);
+    try {
+      await navigator.clipboard.writeText(payload);
+      showToast('Copied tuning JSON to clipboard!');
+    } catch {
+      showToast(payload);
+    }
+  });
+
+  fetch('/api/profiles')
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      if (data && data.profiles) {
+        state.tuneProfiles = data.profiles;
+        applyTunePreset(data.profiles.illustration);
+      }
+    })
+    .catch(() => {});
 
   // Boot
   const params = new URLSearchParams(window.location.search);

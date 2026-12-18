@@ -118,6 +118,7 @@
     <aside class="panel right-panel">
       <nav class="tabs" id="panel-tabs">
         <button type="button" data-tab="regions" class="active">Region</button>
+        <button type="button" data-tab="tune">Tune</button>
         <button type="button" data-tab="corners">Corners</button>
         <button type="button" data-tab="background">Background</button>
         <button type="button" data-tab="tools">Tools</button>
@@ -152,6 +153,77 @@
             <input id="mirror-axis" type="hidden" value="vertical" />
             <button type="button" id="mirror-h-btn" class="btn small">Mirror H</button>
             <button type="button" id="mirror-v-btn" class="btn small">Mirror V</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" data-panel="tune">
+        <div class="section-head">
+          <h2>Analyzer Tuning</h2>
+          <span id="tune-active-profile" class="badge">auto</span>
+        </div>
+        <div class="control-grid">
+          <label class="field-label" for="tune-profile">Profile preset</label>
+          <select id="tune-profile">
+            <option value="auto">Auto (detect)</option>
+            <option value="illustration">Illustration</option>
+            <option value="logo">Logo</option>
+            <option value="line_art">Line Art</option>
+            <option value="artwork">Artwork / Photo</option>
+          </select>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-smooth-sigma">Edge Smoothness (smooth_sigma)</label><span id="val-smooth-sigma" class="tune-val">6.0</span></div>
+            <input id="tune-smooth-sigma" type="range" min="0" max="10" step="0.2" value="6.0" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-curve-tol">Curve Tolerance (curve_tol)</label><span id="val-curve-tol" class="tune-val">0.55</span></div>
+            <input id="tune-curve-tol" type="range" min="0.1" max="2.0" step="0.05" value="0.55" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-color-precision">Color Precision (color_precision)</label><span id="val-color-precision" class="tune-val">8</span></div>
+            <input id="tune-color-precision" type="range" min="4" max="8" step="1" value="8" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-layer-diff">Layer Difference (layer_difference)</label><span id="val-layer-diff" class="tune-val">8</span></div>
+            <input id="tune-layer-diff" type="range" min="2" max="32" step="1" value="8" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-delta-e">Color Merge Delta E (delta_e_threshold)</label><span id="val-delta-e" class="tune-val">0.8</span></div>
+            <input id="tune-delta-e" type="range" min="0" max="8" step="0.1" value="0.8" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-filter-speckle">Speckle Filter (filter_speckle)</label><span id="val-filter-speckle" class="tune-val">3</span></div>
+            <input id="tune-filter-speckle" type="range" min="0" max="24" step="1" value="3" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-bilateral-passes">Denoise Passes (bilateral_passes)</label><span id="val-bilateral-passes" class="tune-val">2</span></div>
+            <input id="tune-bilateral-passes" type="range" min="0" max="4" step="1" value="2" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-sigma-color">Denoise Strength (sigma_color)</label><span id="val-sigma-color" class="tune-val">0.045</span></div>
+            <input id="tune-sigma-color" type="range" min="0.01" max="0.10" step="0.005" value="0.045" />
+          </div>
+
+          <div class="tune-row">
+            <div class="tune-head"><label class="field-label" for="tune-upscale">Upscale Factor (0 = Auto)</label><span id="val-upscale" class="tune-val">Auto</span></div>
+            <input id="tune-upscale" type="range" min="0" max="4" step="1" value="0" />
+          </div>
+
+          <label class="check-label"><input id="tune-fit-primitives" type="checkbox" checked /> Fit circles / ellipses / rects</label>
+          <label class="check-label"><input id="tune-auto-apply" type="checkbox" checked /> Auto re-vectorize on change</label>
+
+          <button type="button" id="tune-apply-btn" class="btn primary full">Re-vectorize SVG</button>
+          <div class="inline-row">
+            <button type="button" id="tune-reset-btn" class="btn small">Reset</button>
+            <button type="button" id="tune-copy-btn" class="btn small ghost">Copy JSON</button>
           </div>
         </div>
       </section>

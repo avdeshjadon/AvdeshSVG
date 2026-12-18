@@ -881,6 +881,18 @@ def _parse_profile_params(profile: str | None, overrides: str | None) -> tuple[s
     return prof, ov
 
 
+@app.get("/api/profiles")
+async def get_profiles() -> JSONResponse:
+    from dataclasses import asdict
+    from pipeline.analyzer import PROFILE_NAMES, _build_profile
+
+    presets = {
+        name: asdict(_build_profile(name, 1024, 1024, 1, False))
+        for name in PROFILE_NAMES
+    }
+    return JSONResponse({"profiles": presets, "names": list(PROFILE_NAMES)})
+
+
 @app.post("/api/convert")
 async def convert_image(
     file: UploadFile = File(...),
