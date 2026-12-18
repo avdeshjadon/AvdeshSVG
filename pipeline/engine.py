@@ -124,22 +124,50 @@ class VectorizePipeline:
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
 
+        pending_paths: list[str] = []
+        last_flush = time.perf_counter()
+
         while True:
-            item = evt_queue.get()
+            try:
+                item = evt_queue.get(timeout=0.03)
+            except queue.Empty:
+                if pending_paths:
+                    yield {
+                        "type": "paths",
+                        "items": pending_paths,
+                        "count": path_count_box[0],
+                        "elapsed_seconds": round(time.perf_counter() - t0, 2),
+                    }
+                    pending_paths = []
+                    last_flush = time.perf_counter()
+                continue
+
             if item is None:
                 break
 
             if item["type"] == "path":
-                yield {
-                    "type": "paths",
-                    "items": [item["xml"]],
-                    "count": item["count"],
-                    "elapsed_seconds": round(time.perf_counter() - t0, 2),
-                }
+                pending_paths.append(item["xml"])
+                now = time.perf_counter()
+                if len(pending_paths) >= 25 or (now - last_flush) >= 0.03:
+                    yield {
+                        "type": "paths",
+                        "items": pending_paths,
+                        "count": item["count"],
+                        "elapsed_seconds": round(now - t0, 2),
+                    }
+                    pending_paths = []
+                    last_flush = now
             elif item["type"] == "progress":
                 yield item
 
         thread.join()
+        if pending_paths:
+            yield {
+                "type": "paths",
+                "items": pending_paths,
+                "count": path_count_box[0],
+                "elapsed_seconds": round(time.perf_counter() - t0, 2),
+            }
         if err_box:
             raise err_box[0]
 

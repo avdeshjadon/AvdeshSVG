@@ -661,7 +661,6 @@ HTML_PAGE = r"""<!DOCTYPE html>
             } else if (evt.type === "paths") {
               appendLivePaths(evt.items);
               svgMeta.textContent = `Live · ${evt.count} paths · ${evt.elapsed_seconds}s`;
-              await new Promise((r) => requestAnimationFrame(r));
             } else if (evt.type === "done") {
               currentSvg = evt.svg;
               svgPlaceholder.style.display = "none";
