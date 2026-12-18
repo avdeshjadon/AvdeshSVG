@@ -430,6 +430,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
     let showingCode = false;
     let objectUrl = null;
     let svgObjectUrl = null;
+    let activeController = null;
+
+    function abortActiveConversion() {
+      if (activeController) {
+        activeController.abort();
+        activeController = null;
+      }
+    }
 
     function renderSvgPreview(svgText) {
       if (svgObjectUrl) URL.revokeObjectURL(svgObjectUrl);
@@ -481,6 +489,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
         showError("Unsupported file type. Please choose a PNG, JPG, JPEG, or WebP image.");
         return;
       }
+      abortActiveConversion();
       showError("");
       selectedFile = file;
       dropTitle.textContent = file.name;
@@ -526,8 +535,12 @@ HTML_PAGE = r"""<!DOCTYPE html>
       const form = new FormData();
       form.append("file", selectedFile);
 
+      abortActiveConversion();
+      activeController = new AbortController();
+      const { signal } = activeController;
+
       try {
-        const res = await fetch("/api/convert/stream", { method: "POST", body: form });
+        const res = await fetch("/api/convert/stream", { method: "POST", body: form, signal });
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}));
           throw new Error(errData.detail || "Conversion failed.");
@@ -572,10 +585,14 @@ HTML_PAGE = r"""<!DOCTYPE html>
           }
         }
       } catch (err) {
+        if (err.name === "AbortError") {
+          return;
+        }
         showError(err.message);
         svgMeta.textContent = "Error";
         await refreshStatus();
       } finally {
+        activeController = null;
         convertBtn.disabled = !selectedFile;
       }
     });
@@ -610,6 +627,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
     });
 
     resetBtn.addEventListener("click", () => {
+      abortActiveConversion();
       selectedFile = null;
       currentSvg = "";
       showingCode = false;
