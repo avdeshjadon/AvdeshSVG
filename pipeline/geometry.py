@@ -328,39 +328,81 @@ def _subpath_within_bbox(
     return True
 
 
-def _fair_ring_preserve_corners(
+def _macro_corner_indices(
     ring: list[tuple[float, float]],
     corner_angle: float = 38.0,
-    passes: int = 2,
-) -> list[tuple[float, float]]:
-    """Volume-preserving Taubin fairing on smooth contour runs; sharp corners stay pinned."""
+    min_arm: float = 4.5,
+) -> list[int]:
+    """Detect true geometric corners using >= min_arm px chord arms (ignores 1px stair-steps)."""
     n = len(ring)
-    if n < 8 or passes <= 0:
-        return ring
-
+    if n < 6:
+        return []
     cos_thresh = math.cos(math.radians(180.0 - corner_angle))
-    pinned = [False] * n
+    raw_corners: list[tuple[int, float]] = []
+
     for i in range(n):
-        p_prev = ring[(i - 1) % n]
         p_curr = ring[i]
-        p_next = ring[(i + 1) % n]
-        v1x, v1y = p_prev[0] - p_curr[0], p_prev[1] - p_curr[1]
-        v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
-        l1 = math.hypot(v1x, v1y)
-        l2 = math.hypot(v2x, v2y)
+        # Walk backward at least min_arm px
+        acc_b = 0.0
+        jb = i
+        for step in range(1, n // 2):
+            idx = (i - step) % n
+            nxt = (i - step + 1) % n
+            acc_b += math.hypot(ring[nxt][0] - ring[idx][0], ring[nxt][1] - ring[idx][1])
+            jb = idx
+            if acc_b >= min_arm:
+                break
+        # Walk forward at least min_arm px
+        acc_f = 0.0
+        jf = i
+        for step in range(1, n // 2):
+            idx = (i + step) % n
+            prv = (i + step - 1) % n
+            acc_f += math.hypot(ring[idx][0] - ring[prv][0], ring[idx][1] - ring[prv][1])
+            jf = idx
+            if acc_f >= min_arm:
+                break
+
+        v1x, v1y = ring[jb][0] - p_curr[0], ring[jb][1] - p_curr[1]
+        v2x, v2y = ring[jf][0] - p_curr[0], ring[jf][1] - p_curr[1]
+        l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
         if l1 < 1e-6 or l2 < 1e-6:
-            pinned[i] = True
             continue
         dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
         if dot > cos_thresh:
-            pinned[i] = True
+            raw_corners.append((i, dot))
+
+    if not raw_corners:
+        return []
+    # Non-maximum suppression within 3 vertices so each corner keeps its sharpest apex
+    corners: list[int] = []
+    cluster: list[tuple[int, float]] = [raw_corners[0]]
+    for item in raw_corners[1:]:
+        if item[0] - cluster[-1][0] <= 3:
+            cluster.append(item)
+        else:
+            corners.append(max(cluster, key=lambda x: x[1])[0])
+            cluster = [item]
+    corners.append(max(cluster, key=lambda x: x[1])[0])
+    return corners
+
+
+def _fair_ring_preserve_corners(
+    ring: list[tuple[float, float]],
+    pinned_indices: set[int],
+    passes: int = 2,
+) -> list[tuple[float, float]]:
+    """Volume-preserving Taubin fairing on smooth contour runs; macro corners stay pinned."""
+    n = len(ring)
+    if n < 8 or passes <= 0:
+        return ring
 
     pts = list(ring)
     for _ in range(passes):
         for weight in (0.50, -0.52):
             nxt = list(pts)
             for i in range(n):
-                if pinned[i]:
+                if i in pinned_indices:
                     continue
                 px = 0.5 * (pts[(i - 1) % n][0] + pts[(i + 1) % n][0])
                 py = 0.5 * (pts[(i - 1) % n][1] + pts[(i + 1) % n][1])
@@ -372,12 +414,39 @@ def _fair_ring_preserve_corners(
     return pts
 
 
+def _collapse_straight_cubics(subpath: Subpath, straight_tol: float = 0.55) -> Subpath:
+    """Replace near-collinear cubic Beziers with exact straight L segments."""
+    out: list[tuple[Any, ...]] = []
+    cur_x, cur_y = 0.0, 0.0
+    for seg in subpath:
+        cmd = seg[0]
+        if cmd in ("M", "L"):
+            cur_x, cur_y = float(seg[1]), float(seg[2])
+            out.append(seg)
+        elif cmd == "C":
+            x1, y1, x2, y2, x3, y3 = (float(v) for v in seg[1:])
+            dx, dy = x3 - cur_x, y3 - cur_y
+            chord = math.hypot(dx, dy)
+            if chord > 1e-6:
+                d1 = abs((x1 - cur_x) * dy - (y1 - cur_y) * dx) / chord
+                d2 = abs((x2 - cur_x) * dy - (y2 - cur_y) * dx) / chord
+                if d1 <= straight_tol and d2 <= straight_tol:
+                    out.append(("L", x3, y3))
+                    cur_x, cur_y = x3, y3
+                    continue
+            out.append(seg)
+            cur_x, cur_y = x3, y3
+        else:
+            out.append(seg)
+    return tuple(out)
+
+
 def _refine_subpaths_adaptive(
     item: _PathItem,
     curve_tol: float,
     canvas_max_dim: int = 1024,
 ) -> tuple[Subpath, ...] | None:
-    """Apply corner-preserving Taubin fairing + Schneider cubic Bezier fitting."""
+    """Apply macro-corner Taubin fairing + Schneider cubic Bezier fitting + straight-line collapse."""
     if curve_tol <= 0.0 or item.has_transform:
         return None
 
@@ -393,6 +462,9 @@ def _refine_subpaths_adaptive(
         local_tol = curve_tol * 0.90 * scale_boost
         fair_passes = 4
 
+    straight_tol = max(0.35, 0.55 * scale_boost)
+    min_arm = max(3.5, 4.0 * scale_boost)
+
     new_subpaths: list[Subpath] = []
     changed = False
     for sp, ring in zip(item.subpaths, item.rings):
@@ -401,17 +473,17 @@ def _refine_subpaths_adaptive(
             new_subpaths.append(sp)
             continue
         ring_box = _ring_bbox(ring)
-        box_span = max(ring_box[2] - ring_box[0], ring_box[3] - ring_box[1])
-        margin = max(4.0, min(16.0, 0.06 * box_span))
-        faired = _fair_ring_preserve_corners(ring, corner_angle=36.0, passes=fair_passes)
-        fitted = fit_ring_subpath(faired, tol=local_tol, corner_angle=35.0)
-        if fitted and len(fitted) <= int(len(sp) * 0.92) and _subpath_within_bbox(fitted, ring_box, margin):
-            new_subpaths.append(fitted)
+        margin = max(2.5, min(6.0, 2.5 * local_tol))
+        corners = _macro_corner_indices(ring, corner_angle=38.0, min_arm=min_arm)
+        faired = _fair_ring_preserve_corners(ring, set(corners), passes=fair_passes)
+        fitted = fit_ring_subpath(faired, tol=local_tol, break_indices=corners, corner_angle=50.0)
+        if fitted and len(fitted) <= int(len(sp) * 0.95) and _subpath_within_bbox(fitted, ring_box, margin):
+            new_subpaths.append(_collapse_straight_cubics(fitted, straight_tol=straight_tol))
             changed = True
             continue
-        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, corner_angle=35.0)
-        if fitted_tight and len(fitted_tight) <= int(len(sp) * 0.95) and _subpath_within_bbox(fitted_tight, ring_box, margin):
-            new_subpaths.append(fitted_tight)
+        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, break_indices=corners, corner_angle=50.0)
+        if fitted_tight and len(fitted_tight) <= int(len(sp) * 0.98) and _subpath_within_bbox(fitted_tight, ring_box, margin):
+            new_subpaths.append(_collapse_straight_cubics(fitted_tight, straight_tol=straight_tol))
             changed = True
         else:
             new_subpaths.append(sp)

@@ -186,8 +186,6 @@ def preprocess_with_vision_ai(
             )
         if is_low_res:
             tensor = _clean_isolated_pixels(tensor)
-        if profile.kind in ("logo", "line_art", "illustration"):
-            tensor = _shock_edge_snap(tensor, strength=0.50 if profile.kind == "illustration" else 0.60)
 
     out_np = (
         tensor.squeeze(0).permute(1, 2, 0).clamp(0.0, 1.0).cpu() * 255.0
