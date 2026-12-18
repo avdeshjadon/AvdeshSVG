@@ -28,6 +28,7 @@ from editor.curves import fit_ring_subpath, polyline_to_ring
 from editor.primitives import fit_ellipse_points
 from editor.svgpath import Subpath, flatten_subpath, parse_path, serialize_path
 from pipeline.analyzer import ImageProfile
+from pipeline.boundary_graph import build_shared_boundary_graph
 
 SVG_PATTERN = re.compile(r"<svg\b.*?</svg>", re.DOTALL | re.IGNORECASE)
 PATH_TAG_PATTERN = re.compile(r"<path\b[^>]*?/?>", re.IGNORECASE)
@@ -822,9 +823,17 @@ def polish_svg(
     # Stage 2: CIEDE2000 perceptual color unification
     color_remap = _optimize_colors_ciede2000(kept, delta_e_thresh)
 
-    # Stage 3 & 4: smoothing + cubic fitting + high-confidence primitive recognition
+    # Stage 3 & 4: smoothing -> Shared Boundary Graph -> cubic fitting + primitive recognition
     canvas_dim = max(width, height)
-    elements: list[str] = []
+    scale = max(0.6, min(4.0, canvas_dim / 1000.0))
+    use_shared = getattr(profile, "use_shared_boundaries", True) if profile else True
+
+    # Pre-resolve primitives & smooth closed rings before Shared Boundary Graph
+    item_plans: list[dict[str, Any]] = []
+    graph_rings: list[list[tuple[float, float]]] = []
+    graph_corners: list[list[int]] = []
+    graph_refs: list[tuple[int, int]] = []  # (plan_idx, sp_idx)
+
     for it in kept:
         fill = color_remap.get(it.fill, it.fill)
         baked_extra = it.extra_attrs_baked if it.has_transform else it.extra_attrs
@@ -832,24 +841,135 @@ def polish_svg(
         if do_primitives and it.bakeable and len(it.subpaths) == 1 and len(it.rings) == 1:
             prim = _try_convert_primitive(it.rings[0], fill, it.area, baked_extra)
             if prim is not None:
-                elements.append(prim)
+                item_plans.append({"primitive": prim})
                 continue
 
-        refined_sp = _refine_subpaths_adaptive(
-            it,
-            curve_tol,
-            canvas_max_dim=canvas_dim,
-            smooth_sigma=smooth_sigma,
-        )
-        if refined_sp is not None:
-            new_d = serialize_path(refined_sp)
-            elements.append(f'<path d="{new_d}" fill="{fill}"{baked_extra}/>')
+        if curve_tol <= 0.0 or not it.bakeable:
+            item_plans.append({"passthrough": it, "fill": fill})
+            continue
+
+        closed_flags = [bool(sp and sp[-1][0] == "Z") for sp in it.subpaths]
+        if it.has_transform and not all(closed_flags):
+            item_plans.append({"passthrough": it, "fill": fill})
+            continue
+
+        thickness = (2.0 * it.area / it.perim) if it.perim > 1e-6 else 10.0
+        base_sigma = smooth_sigma * scale
+        if it.area < 200.0:
+            local_tol = curve_tol * 0.5
+            sigma = 1.2 * scale if it.area >= 40.0 else 0.0
+        elif thickness < 3.0 * scale:
+            local_tol = curve_tol * 0.7 * scale
+            sigma = min(base_sigma * 0.4, 0.5 * thickness)
         else:
+            local_tol = curve_tol * scale
+            sigma = min(base_sigma, 0.5 * thickness)
+
+        dev_limit = min(max(2.0, 0.45 * thickness), 7.5 * scale)
+        straight_tol = max(0.35, 0.45 * scale)
+        min_arm = min(max(0.6 * thickness, 5.0 * scale), 14.0 * scale)
+        step = max(1.0, 1.25 * scale)
+
+        sp_entries: list[dict[str, Any]] = []
+        plan_idx = len(item_plans)
+        for sp_idx, (sp, ring, is_closed) in enumerate(zip(it.subpaths, it.rings, closed_flags)):
+            if not is_closed or len(sp) < 4 or len(ring) < 6:
+                sp_entries.append({"orig": sp})
+                continue
+            perim = _ring_area_and_perim(ring)[1]
+            dstep = max(1.0, perim / 5000.0)
+            dense = _resample_closed(ring, dstep)
+            corners = _macro_corner_indices(ring, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
+            smoothed: list[tuple[float, float]] | None = None
+            smoothed_corners: list[int] = []
+            for factor in (1.0, 0.6, 0.35, 0.0):
+                cand, cand_corners = _smooth_ring(ring, corners, sigma * factor, step)
+                if len(cand) < 4:
+                    continue
+                if factor == 0.0 or _max_deviation(cand, dense) <= dev_limit + dstep:
+                    smoothed, smoothed_corners = cand, cand_corners
+                    break
+            if smoothed is None:
+                sp_entries.append({"orig": sp})
+                continue
+
+            g_idx = len(graph_rings)
+            graph_rings.append(smoothed)
+            graph_corners.append(smoothed_corners)
+            graph_refs.append((plan_idx, sp_idx))
+            sp_entries.append({
+                "orig": sp,
+                "g_idx": g_idx,
+                "ring_box": _ring_bbox(ring),
+                "margin": max(4.0 * scale, 3.0 * local_tol),
+                "local_tol": local_tol,
+                "straight_tol": straight_tol,
+            })
+
+        item_plans.append({
+            "item": it,
+            "fill": fill,
+            "baked_extra": baked_extra,
+            "sp_entries": sp_entries,
+        })
+
+    # Shared Boundary Graph pass: canonicalize shared edges & T-junctions across all smoothed rings
+    if use_shared and 2 <= len(graph_rings) <= 2500:
+        graph_rings, graph_corners, _ = build_shared_boundary_graph(
+            graph_rings,
+            graph_corners,
+            snap_tol=1.6 * scale,
+            junction_tol=2.4 * scale,
+        )
+
+    elements: list[str] = []
+    for plan in item_plans:
+        if "primitive" in plan:
+            elements.append(plan["primitive"])
+            continue
+        if "passthrough" in plan:
+            it = plan["passthrough"]
+            fill = plan["fill"]
             if fill != it.fill:
-                updated_tag = FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1)
-                elements.append(updated_tag)
+                elements.append(FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1))
             else:
                 elements.append(it.tag_str)
+            continue
+
+        new_subpaths: list[Subpath] = []
+        changed = False
+        for ent in plan["sp_entries"]:
+            g_idx = ent.get("g_idx")
+            if g_idx is None:
+                new_subpaths.append(ent["orig"])
+                continue
+            sm = graph_rings[g_idx]
+            sm_corners = graph_corners[g_idx]
+            fitted: Subpath | None = None
+            for tol_mul in (1.25, 0.8, 1.8):
+                cand_sp = fit_ring_subpath(
+                    sm,
+                    tol=ent["local_tol"] * tol_mul,
+                    break_indices=sm_corners,
+                    corner_angle=FITTER_CORNER_ANGLE_DEG,
+                )
+                if cand_sp and _subpath_within_bbox(cand_sp, ent["ring_box"], ent["margin"]):
+                    fitted = _collapse_straight_cubics(cand_sp, straight_tol=ent["straight_tol"])
+                    break
+            if fitted is None:
+                fitted = _polyline_subpath(sm)
+            new_subpaths.append(fitted)
+            changed = True
+
+        it = plan["item"]
+        fill = plan["fill"]
+        if changed:
+            new_d = serialize_path(tuple(new_subpaths))
+            elements.append(f'<path d="{new_d}" fill="{fill}"{plan["baked_extra"]}/>')
+        elif fill != it.fill:
+            elements.append(FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1))
+        else:
+            elements.append(it.tag_str)
 
     final_svg = f"{svg_header}\n" + "\n".join(elements) + "\n</svg>"
 

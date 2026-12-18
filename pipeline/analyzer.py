@@ -39,6 +39,8 @@ class ImageProfile:
     # Gaussian blur sigma applied on each colour-cluster mask BEFORE re-thresholding
     # (use it in the vectorizer step to kill raster stair-steps). 0 disables.
     mask_blur_sigma: float = 1.2
+    engine_mode: str = "auto"  # "auto" | "vtracer" | "centerline" | "segmented"
+    use_shared_boundaries: bool = True
 
 
 PROFILE_NAMES = ("logo", "line_art", "illustration", "artwork")

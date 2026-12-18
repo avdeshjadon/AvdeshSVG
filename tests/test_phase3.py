@@ -1,0 +1,89 @@
+"""Phase 3 tests: Shared Boundary Graph, SLIC superpixel segmentation, and Centerline engine."""
+
+from __future__ import annotations
+
+from io import BytesIO
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from pipeline.boundary_graph import build_shared_boundary_graph
+from pipeline.centerline import is_thin_centerline_candidate, vectorize_centerline
+from pipeline.engine import VectorizePipeline
+from pipeline.geometry import polish_svg
+from pipeline.segmentation import segment_artwork_regions, slic_superpixels
+
+
+def _png_bytes(img: Image.Image) -> bytes:
+    buf = BytesIO()
+    img.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def test_shared_boundary_graph_snaps_gaps_and_pins_t_junctions():
+    # Three adjacent rectangles with 1px gaps along shared edges & a T-junction around (50, 50)
+    r1 = [(0.0, 0.0), (49.5, 0.0), (49.5, 49.5), (0.0, 49.5)]
+    r2 = [(50.5, 0.0), (100.0, 0.0), (100.0, 49.5), (50.5, 49.5)]
+    r3 = [(0.0, 50.5), (50.0, 50.5), (100.0, 50.5), (100.0, 100.0), (0.0, 100.0)]
+
+    out_rings, out_corners, stats = build_shared_boundary_graph(
+        [r1, r2, r3],
+        [[0, 1, 2, 3], [0, 1, 2, 3], [0, 2, 3, 4]],
+        snap_tol=1.5,
+        junction_tol=2.0,
+    )
+    assert stats["shared_pairs"] >= 2
+    assert stats["junctions"] >= 1
+    # r1's right edge (x=49.5) and r2's left edge (x=50.5) should snap to exact midpoint x=50.0
+    assert out_rings[0][1][0] == 50.0
+    assert out_rings[1][0][0] == 50.0
+    # T-junction vertex (index 1 of r3 at (50.0, 50.5)) should be pinned as a corner
+    assert 1 in out_corners[2]
+
+
+def test_polish_svg_uses_shared_boundary_graph_on_adjacent_regions():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+        '<path d="M 10 10 L 99 10 L 99 190 L 10 190 Z" fill="#2255AA"/>'
+        '<path d="M 100 10 L 190 10 L 190 190 L 100 190 Z" fill="#EE5533"/>'
+        "</svg>"
+    )
+    polished, palette, count = polish_svg(svg, 200, 200)
+    assert count == 2
+    assert "#2255aa" in [c.lower() for c in palette]
+    assert "#ee5533" in [c.lower() for c in palette]
+
+
+def test_slic_superpixels_and_artwork_segmentation():
+    img = Image.new("RGB", (160, 120), (220, 180, 160))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([20, 20, 80, 100], fill=(40, 90, 180))
+    # Add mild skin/texture noise
+    arr = np.asarray(img, dtype=np.int16)
+    rng = np.random.default_rng(42)
+    noisy = np.clip(arr + rng.integers(-6, 7, size=arr.shape), 0, 255).astype(np.uint8)
+    noisy_img = Image.fromarray(noisy, mode="RGB")
+
+    labels, mean_rgb = slic_superpixels(noisy_img, n_segments=120)
+    assert labels.shape == (120, 160)
+    assert mean_rgb.ndim == 2 and mean_rgb.shape[1] == 3
+
+    seg = segment_artwork_regions(noisy_img, n_segments=120, blend_strength=0.5)
+    assert seg.size == (160, 120)
+
+
+def test_centerline_engine_for_thin_line_art_and_pipeline_routing():
+    img = Image.new("RGBA", (256, 256), (255, 255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.line([(30, 40), (220, 210)], fill=(15, 20, 30, 255), width=3)
+    draw.arc([50, 50, 200, 200], start=0, end=180, fill=(15, 20, 30, 255), width=3)
+
+    assert is_thin_centerline_candidate(img) is True
+    svg, palette, count = vectorize_centerline(img)
+    assert 'fill="none"' in svg
+    assert 'stroke="#' in svg
+    assert count >= 2
+
+    res = VectorizePipeline().run(_png_bytes(img), profile_name="line_art")
+    assert res["svg"].startswith("<svg")
+    assert 'fill="none"' in res["svg"]
