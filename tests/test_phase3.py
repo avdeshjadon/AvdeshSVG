@@ -273,6 +273,28 @@ def test_v_tip_preservation_and_thin_ribbon_suppression():
     assert len(colors) <= 2
 
 
+def test_edge_aware_region_growing_merges_flat_gradient_preserves_shine():
+    from pipeline.analyzer import analyze_image
+    from pipeline.planar_tracer import build_region_label_map
+
+    # Build a 120x120 image with a gentle smooth yellow gradient (no sharp edge)
+    # plus a crisp bright shine bar with a sharp boundary.
+    xs = np.linspace(0.0, 1.0, 120)[None, :]
+    r = np.full((120, 120), 250, dtype=np.uint8)
+    g = np.broadcast_to(np.clip(195 + 18 * xs, 0, 255).astype(np.uint8), (120, 120))
+    b = np.broadcast_to(np.clip(60 + 15 * xs, 0, 255).astype(np.uint8), (120, 120))
+    arr = np.stack([r, g, b], axis=-1)
+    # Crisp bright shine stripe
+    arr[30:90, 45:65] = (255, 250, 225)
+    img = Image.fromarray(arr, mode="RGB").convert("RGBA")
+
+    prof = analyze_image(img.convert("RGB"), profile_name="illustration")
+    labels, colors, _ = build_region_label_map(img, prof)
+    # Smooth gradient should merge into 1 yellow region, while crisp shine stays separate -> 2 regions
+    assert len(colors) == 2
+
+
+
 
 
 
