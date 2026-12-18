@@ -1,16 +1,15 @@
-"""Rust VTracer Bezier spline fitting with real-time path streaming."""
+"""Planar Sub-Pixel Boundary Tracer with real-time path streaming (no VTracer dependency)."""
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
-import numpy as np
 from PIL import Image
-import vtracer
 
 from pipeline.analyzer import ImageProfile
 from pipeline.centerline import is_thin_centerline_candidate, vectorize_centerline
 from pipeline.geometry import polish_svg
+from pipeline.planar_tracer import vectorize_planar
 from pipeline.segmentation import segment_artwork_regions
 
 
@@ -39,35 +38,15 @@ def _should_run_centerline(rgba: Image.Image, profile: ImageProfile) -> bool:
     return False
 
 
-def _build_config(profile: ImageProfile) -> vtracer.Config:
-    return vtracer.Config(
-        hierarchical="stacked",
-        mode="spline",
-        filter_speckle=profile.filter_speckle,
-        color_precision=profile.color_precision,
-        layer_difference=profile.layer_difference,
-        corner_threshold=profile.corner_threshold,
-        length_threshold=profile.length_threshold,
-        max_iterations=12,
-        splice_threshold=profile.splice_threshold,
-        simplify=profile.simplify,
-        path_precision=2,
-        max_colors=profile.max_colors,
-        optimize=2,
-    )
-
-
 def vectorize_image(cleaned_rgba: Image.Image, profile: ImageProfile) -> tuple[str, list[str], int]:
-    """Run Smart Multi-Engine vectorization (Centerline / SLIC+VTracer / VTracer) + polish."""
+    """Run Planar Sub-Pixel Tracer (or Centerline for thin line-art)."""
     rgba = cleaned_rgba.convert("RGBA")
     if rgba.getextrema()[3][1] == 0:
         return _empty_svg(rgba.width, rgba.height)
     if _should_run_centerline(rgba, profile):
         return vectorize_centerline(rgba, curve_tol=profile.curve_tol)
     prepped = _prepare_multi_engine_input(rgba, profile)
-    raw_svg = vtracer.convert_pixels(prepped.tobytes(), prepped.width, prepped.height, config=_build_config(profile))
-    src_rgb = np.asarray(rgba.convert("RGB"), dtype=np.uint8)
-    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile, source_rgb=src_rgb)
+    return vectorize_planar(prepped, profile)
 
 
 def vectorize_image_stream(
@@ -77,7 +56,7 @@ def vectorize_image_stream(
     on_path: Callable[[str], None] | None = None,
     cancel_token: Any = None,
 ) -> tuple[str, list[str], int]:
-    """Run Smart Multi-Engine vectorization and stream each shape XML immediately."""
+    """Run Planar Sub-Pixel Tracer and stream each region path immediately."""
     rgba = cleaned_rgba.convert("RGBA")
     if rgba.getextrema()[3][1] == 0:
         if on_progress is not None:
@@ -95,18 +74,10 @@ def vectorize_image_stream(
             on_progress("optimize", 1.0)
         return svg, palette, cnt
     prepped = _prepare_multi_engine_input(rgba, profile)
-    kwargs: dict[str, Any] = {
-        "config": _build_config(profile),
-        "on_progress": on_progress,
-        "on_path": on_path,
-    }
-    if cancel_token is not None:
-        kwargs["cancel_token"] = cancel_token
-    raw_svg = vtracer.convert_pixels_stream(
-        prepped.tobytes(),
-        prepped.width,
-        prepped.height,
-        **kwargs,
+    return vectorize_planar(
+        prepped,
+        profile,
+        on_progress=on_progress,
+        on_path=on_path,
+        cancel_token=cancel_token,
     )
-    src_rgb = np.asarray(rgba.convert("RGB"), dtype=np.uint8)
-    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile, source_rgb=src_rgb)

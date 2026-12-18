@@ -1,0 +1,620 @@
+"""Planar Sub-Pixel Boundary Tracer (True Topological Partition + Gradient Refinement).
+
+Replaces VTracer with a genuine planar partition pipeline:
+1. Color quantization + CIELAB color unification + connected-component label map.
+2. Smart speckle absorption into dominant neighboring regions (zero gaps).
+3. Planar crack-edge graph extraction: every shared boundary between region A and
+   region B is extracted ONCE, bounded by exact T-junction nodes (degree != 2).
+4. Per-edge sub-pixel gradient snapping on `source_rgb`, adaptive corner-pinned
+   smoothing, straight-line orthogonal locking, and Newton-Raphson cubic Bezier
+   fitting (shared identically by both adjacent regions).
+5. Region path assembly with hole detection (`evenodd`), primitive fitting, and
+   linearGradient synthesis.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import math
+from typing import Any, Callable
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+
+from editor.curves import (
+    _fit_cubic,
+    _is_straight,
+    _mul,
+    _run_tangents,
+    _simplify_run,
+    fit_ring_subpath,
+)
+from editor.svgpath import Segment, Subpath, serialize_path
+from pipeline.analyzer import ImageProfile
+from pipeline.gradients import apply_linear_gradients
+from pipeline.layer import PathItem, parse_path_item, try_convert_primitive
+
+
+def _rgb_to_hex(c: tuple[int, int, int]) -> str:
+    return f"#{c[0]:02x}{c[1]:02x}{c[2]:02x}"
+from pipeline.outline import (
+    CORNER_ANGLE_DEG,
+    FITTER_CORNER_ANGLE_DEG,
+    _resample_open,
+    _smooth_polyline,
+    collapse_straight_cubics,
+    compute_gradient_map,
+    lock_straight_runs,
+    macro_corner_indices,
+    smooth_ring,
+    subpixel_refine_ring,
+)
+
+
+def _rgb_to_lab_arr(rgb: np.ndarray) -> np.ndarray:
+    """Vectorized sRGB uint8 (N, 3) -> CIE Lab (N, 3) float32."""
+    c = rgb.astype(np.float32) / 255.0
+    mask = c > 0.04045
+    lin = np.where(mask, ((c + 0.055) / 1.055) ** 2.4, c / 12.92)
+    m = np.array(
+        [
+            [0.4124564, 0.3575761, 0.1804375],
+            [0.2126729, 0.7151522, 0.0721750],
+            [0.0193339, 0.1191920, 0.9503041],
+        ],
+        dtype=np.float32,
+    )
+    xyz = lin @ m.T
+    xyz /= np.array([0.95047, 1.00000, 1.08883], dtype=np.float32)
+    f = np.where(xyz > 0.008856, np.cbrt(xyz), 7.787 * xyz + 16.0 / 116.0)
+    L = 116.0 * f[:, 1] - 16.0
+    a = 500.0 * (f[:, 0] - f[:, 1])
+    b = 200.0 * (f[:, 1] - f[:, 2])
+    return np.stack([L, a, b], axis=-1)
+
+
+def build_region_label_map(
+    rgba: Image.Image,
+    profile: ImageProfile,
+) -> tuple[np.ndarray, dict[int, tuple[int, int, int]], dict[int, int]]:
+    """Quantize foreground pixels, merge perceptually close colors, and label connected regions.
+
+    Returns:
+        labels: (H, W) int32 array where 0 = transparent background, 1..K = contiguous regions.
+        region_colors: dict mapping region_id -> (r, g, b) sampled from original image.
+        region_areas: dict mapping region_id -> pixel area.
+    """
+    arr = np.asarray(rgba.convert("RGBA"), dtype=np.uint8)
+    h, w, _ = arr.shape
+    rgb = arr[:, :, :3]
+    alpha = arr[:, :, 3]
+    fg_mask = alpha >= 96
+    if not np.any(fg_mask):
+        return np.zeros((h, w), dtype=np.int32), {}, {}
+
+    max_colors = max(4, min(128, int(getattr(profile, "max_colors", 32) or 32)))
+    delta_e_thresh = max(1.0, float(getattr(profile, "delta_e_threshold", 2.0) or 2.0))
+    # Slightly higher merge threshold for quantization cleanup
+    merge_de = max(2.2, delta_e_thresh * 1.4)
+
+    # Quantize RGB using Pillow's fast C MedianCut (zero dithering)
+    pil_rgb = Image.fromarray(rgb, mode="RGB")
+    q_img = pil_rgb.quantize(colors=max_colors, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    q_idx = np.asarray(q_img, dtype=np.int32)
+    raw_pal = np.asarray(q_img.getpalette(), dtype=np.uint8).reshape(-1, 3)
+
+    # Compute actual mean RGB from original foreground pixels per palette bin
+    fg_bins = np.unique(q_idx[fg_mask])
+    bin_means: dict[int, np.ndarray] = {}
+    bin_counts: dict[int, int] = {}
+    for b in fg_bins:
+        m = fg_mask & (q_idx == b)
+        cnt = int(m.sum())
+        if cnt > 0:
+            bin_means[int(b)] = rgb[m].mean(axis=0)
+            bin_counts[int(b)] = cnt
+
+    # Merge perceptually similar palette bins (CIELAB dE < merge_de)
+    ordered_bins = sorted(bin_means.keys(), key=lambda k: -bin_counts[k])
+    remap_bin: dict[int, int] = {}
+    kept_labs: list[tuple[int, np.ndarray]] = []
+    for b in ordered_bins:
+        lab = _rgb_to_lab_arr(bin_means[b][None, :].astype(np.uint8))[0]
+        merged_into = -1
+        for kb, klab in kept_labs:
+            if float(np.linalg.norm(lab - klab)) <= merge_de:
+                merged_into = kb
+                break
+        if merged_into != -1:
+            remap_bin[b] = merged_into
+        else:
+            remap_bin[b] = b
+            kept_labs.append((b, lab))
+
+    lut = np.zeros(len(raw_pal) + 1, dtype=np.int32)
+    for b, target in remap_bin.items():
+        lut[b] = target + 1  # reserve 0 for transparent background
+    color_ids = np.where(fg_mask, lut[q_idx], 0)
+
+    # Connected-component labeling per unique color_id (4-connectivity)
+    labels = np.zeros((h, w), dtype=np.int32)
+    next_id = 1
+    struct4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
+    for cid in np.unique(color_ids):
+        if cid == 0:
+            continue
+        comp, num = ndimage.label(color_ids == cid, structure=struct4)
+        nz = comp > 0
+        labels[nz] = comp[nz] + (next_id - 1)
+        next_id += num
+
+    if next_id <= 1:
+        return labels, {}, {}
+
+    # Compute area per region via bincount
+    areas = np.bincount(labels.ravel())
+    min_speckle = max(2, int(round(float(getattr(profile, "min_speckle_area", 4.0) or 4.0))))
+
+    # Absorb tiny speckles into their dominant 4-neighbor region
+    small_ids = np.where((areas > 0) & (areas < min_speckle))[0]
+    small_ids = small_ids[small_ids != 0]
+    if small_ids.size > 0:
+        is_small = np.isin(labels, small_ids)
+        # 4-neighbor majority via shifts
+        up = np.roll(labels, 1, axis=0)
+        dn = np.roll(labels, -1, axis=0)
+        lf = np.roll(labels, 1, axis=1)
+        rt = np.roll(labels, -1, axis=1)
+        ys, xs = np.where(is_small)
+        for y, x in zip(ys.tolist(), xs.tolist()):
+            cands = [int(up[y, x]), int(dn[y, x]), int(lf[y, x]), int(rt[y, x])]
+            valid = [c for c in cands if c != labels[y, x] and areas[c] >= min_speckle]
+            if valid:
+                # Pick most frequent valid neighbor
+                labels[y, x] = max(set(valid), key=valid.count)
+            else:
+                # Fallback: any different neighbor or background
+                diff = [c for c in cands if c != labels[y, x]]
+                labels[y, x] = diff[0] if diff else 0
+
+        # Re-compact IDs and recompute areas
+        areas = np.bincount(labels.ravel())
+
+    # Sample exact mean RGB from original image per surviving region
+    region_colors: dict[int, tuple[int, int, int]] = {}
+    region_areas: dict[int, int] = {}
+    unique_ids = np.unique(labels)
+    # Vectorized sum per label for speed
+    r_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 0].ravel())
+    g_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 1].ravel())
+    b_sum = np.bincount(labels.ravel(), weights=rgb[:, :, 2].ravel())
+    for rid in unique_ids.tolist():
+        if rid == 0:
+            continue
+        cnt = int(areas[rid])
+        if cnt <= 0:
+            continue
+        region_areas[rid] = cnt
+        region_colors[rid] = (
+            int(round(r_sum[rid] / cnt)),
+            int(round(g_sum[rid] / cnt)),
+            int(round(b_sum[rid] / cnt)),
+        )
+
+    return labels, region_colors, region_areas
+
+
+def _extract_planar_chains(
+    labels: np.ndarray,
+) -> tuple[list[dict[str, Any]], dict[int, list[tuple[int, bool]]]]:
+    """Extract maximal topological boundary chains between T-junction nodes.
+
+    Every crack edge between two distinct labels is extracted ONCE.
+    Returns:
+        chains: list of {pts, left, right, closed}
+        region_chains: dict[region_id -> list of (chain_idx, forward_bool)]
+            where walking the chain in that direction keeps `region_id` on the RIGHT
+            (matching screen-space clockwise outer / CCW hole convention).
+    """
+    h, w = labels.shape
+    pad = np.zeros((h + 2, w + 2), dtype=np.int32)
+    pad[1 : h + 1, 1 : w + 1] = labels
+
+    # Directed unit crack segments keeping `right` region on the right side in screen coords (x right, y down):
+    # Horizontal crack at y (0..h), x (0..w-1): top=pad[y, x+1], bot=pad[y+1, x+1].
+    # Moving (x,y)->(x+1,y): RIGHT side is bottom (bot), LEFT side is top (top).
+    # Vertical crack at y (0..h-1), x (0..w): left=pad[y+1, x], right=pad[y+1, x+1].
+    # Moving (x,y)->(x,y+1): RIGHT side is left (left), LEFT side is right (right).
+    adj: dict[tuple[int, int], list[tuple[tuple[int, int], int, int, int]]] = defaultdict(list)
+    edges: list[tuple[tuple[int, int], tuple[int, int], int, int]] = []
+
+    # Horizontal cracks
+    top = pad[:-1, 1:-1]
+    bot = pad[1:, 1:-1]
+    hy, hx = np.where(top != bot)
+    for y, x in zip(hy.tolist(), hx.tolist()):
+        u = (x, y)
+        v = (x + 1, y)
+        r_left = int(top[y, x])
+        r_right = int(bot[y, x])
+        eid = len(edges)
+        edges.append((u, v, r_left, r_right))
+        adj[u].append((v, eid, r_left, r_right))
+        adj[v].append((u, eid, r_right, r_left))
+
+    # Vertical cracks
+    lf = pad[1:-1, :-1]
+    rt = pad[1:-1, 1:]
+    vy, vx = np.where(lf != rt)
+    for y, x in zip(vy.tolist(), vx.tolist()):
+        u = (x, y)
+        v = (x, y + 1)
+        r_left = int(rt[y, x])
+        r_right = int(lf[y, x])
+        eid = len(edges)
+        edges.append((u, v, r_left, r_right))
+        adj[u].append((v, eid, r_left, r_right))
+        adj[v].append((u, eid, r_right, r_left))
+
+    if not edges:
+        return [], {}
+
+    visited = [False] * len(edges)
+    nodes = {pt for pt, nbrs in adj.items() if len(nbrs) != 2}
+
+    chains: list[dict[str, Any]] = []
+    region_chains: dict[int, list[tuple[int, bool]]] = defaultdict(list)
+
+    def _trace_chain(
+        start_pt: tuple[int, int],
+        first_nbr: tuple[tuple[int, int], int, int, int],
+        stop_at_nodes: bool,
+    ) -> None:
+        v_next, eid, r_left, r_right = first_nbr
+        visited[eid] = True
+        pts: list[tuple[float, float]] = [(float(start_pt[0]), float(start_pt[1])), (float(v_next[0]), float(v_next[1]))]
+        cur = v_next
+        prev = start_pt
+        closed = False
+
+        while True:
+            if stop_at_nodes and cur in nodes:
+                break
+            if not stop_at_nodes and cur == start_pt:
+                closed = True
+                break
+            # Pick the unvisited continuation edge matching the same (r_left, r_right) pair
+            picked = None
+            for nxt, n_eid, nl, nr in adj[cur]:
+                if not visited[n_eid] and nl == r_left and nr == r_right:
+                    picked = (nxt, n_eid)
+                    break
+            if picked is None:
+                if cur == start_pt:
+                    closed = True
+                break
+            nxt, n_eid = picked
+            visited[n_eid] = True
+            pts.append((float(nxt[0]), float(nxt[1])))
+            prev, cur = cur, nxt
+
+        if closed and len(pts) > 2 and pts[0] == pts[-1]:
+            pts.pop()
+
+        cidx = len(chains)
+        chains.append({
+            "pts": pts,
+            "left": r_left,
+            "right": r_right,
+            "closed": closed,
+        })
+        if r_right > 0:
+            region_chains[r_right].append((cidx, True))
+        if r_left > 0:
+            region_chains[r_left].append((cidx, False))
+
+    # 1. Trace all open chains starting from topological nodes (deg != 2)
+    for node in sorted(nodes):
+        for nbr in adj[node]:
+            if not visited[nbr[1]]:
+                _trace_chain(node, nbr, stop_at_nodes=True)
+
+    # 2. Trace remaining closed loops (all vertices deg == 2)
+    for pt, nbrs in adj.items():
+        for nbr in nbrs:
+            if not visited[nbr[1]]:
+                _trace_chain(pt, nbr, stop_at_nodes=False)
+
+    return chains, region_chains
+
+
+def _fit_open_chain(
+    pts: list[tuple[float, float]],
+    grad_map: np.ndarray | None,
+    scale: float,
+    curve_tol: float,
+    smooth_sigma: float,
+) -> list[Segment]:
+    """Sub-pixel refine + smooth + straight-lock + Bezier fit an open chain with pinned endpoints."""
+    if len(pts) <= 2:
+        return [("L", float(pts[-1][0]), float(pts[-1][1]))]
+
+    p_start = pts[0]
+    p_end = pts[-1]
+
+    work = list(pts)
+    if grad_map is not None and len(work) >= 4:
+        # Sub-pixel refine interior vertices while pinning endpoints exact at T-junctions
+        refined = subpixel_refine_ring(work, grad_map, max_shift=min(1.25, 1.0 * scale))
+        work = [p_start] + refined[1:-1] + [p_end]
+
+    step = max(1.0, 1.35 * scale)
+    arr = np.asarray(work, dtype=np.float64)
+    resamp, length = _resample_open(arr, step)
+    eff_sigma = (smooth_sigma * 0.55 if grad_map is not None else smooth_sigma) * scale
+    sg = min(eff_sigma, length / 6.0)
+    sm_arr = _smooth_polyline(resamp, sg, step, closed=False)
+    sm = [(float(x), float(y)) for x, y in sm_arr]
+    sm[0] = p_start
+    sm[-1] = p_end
+
+    if len(sm) <= 2:
+        return [("L", float(p_end[0]), float(p_end[1]))]
+
+    tol = max(0.35, curve_tol * 0.9 * scale)
+    run = _simplify_run(sm, tol * 0.25)
+    if len(run) == 2 or _is_straight(run, tol * 0.72):
+        return [("L", float(p_end[0]), float(p_end[1]))]
+
+    t1, t2 = _run_tangents(run)
+    cubics = _fit_cubic(run, t1, t2, tol)
+    segs: list[Segment] = []
+    for _, c1, c2, p3 in cubics:
+        segs.append(("C", float(c1[0]), float(c1[1]), float(c2[0]), float(c2[1]), float(p3[0]), float(p3[1])))
+    if segs:
+        last = segs[-1]
+        if last[0] == "C":
+            segs[-1] = ("C", last[1], last[2], last[3], last[4], float(p_end[0]), float(p_end[1]))
+    sp = collapse_straight_cubics((("M", float(p_start[0]), float(p_start[1])),) + tuple(segs), straight_tol=max(0.45, 0.55 * scale))
+    return list(sp[1:])
+
+
+def _fit_closed_chain(
+    pts: list[tuple[float, float]],
+    grad_map: np.ndarray | None,
+    scale: float,
+    curve_tol: float,
+    smooth_sigma: float,
+) -> Subpath:
+    """Sub-pixel refine + corner-pinned smooth + straight-lock + Bezier fit a closed loop."""
+    if len(pts) < 4:
+        segs: list[Segment] = [("M", float(pts[0][0]), float(pts[0][1]))]
+        for x, y in pts[1:]:
+            segs.append(("L", float(x), float(y)))
+        segs.append(("Z",))
+        return tuple(segs)
+
+    work = subpixel_refine_ring(pts, grad_map, max_shift=min(1.25, 1.0 * scale)) if grad_map is not None else pts
+    step = max(1.0, 1.35 * scale)
+    min_arm = max(5.0 * scale, 6.0)
+    corners = macro_corner_indices(work, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
+    eff_sigma = (smooth_sigma * 0.55 if grad_map is not None else smooth_sigma) * scale
+    sm, sm_corners = smooth_ring(work, corners, eff_sigma, step)
+    sm, sm_corners = lock_straight_runs(
+        sm,
+        sm_corners,
+        line_tol=max(0.35, 0.45 * scale),
+        min_len=max(16.0, 16.0 * scale),
+    )
+    tol = max(0.35, curve_tol * 0.9 * scale)
+    sp = fit_ring_subpath(sm, tol=tol, break_indices=sm_corners, corner_angle=FITTER_CORNER_ANGLE_DEG)
+    return collapse_straight_cubics(sp, straight_tol=max(0.45, 0.55 * scale))
+
+
+def _reverse_segments(start_pt: tuple[float, float], segs: list[Segment]) -> tuple[tuple[float, float], list[Segment]]:
+    """Return exact geometric reverse of an open segment list."""
+    pts_seq: list[tuple[tuple[float, float], Segment]] = []
+    cur = start_pt
+    for seg in segs:
+        pts_seq.append((cur, seg))
+        if seg[0] == "L":
+            cur = (float(seg[1]), float(seg[2]))
+        elif seg[0] == "C":
+            cur = (float(seg[5]), float(seg[6]))
+
+    rev_segs: list[Segment] = []
+    for prev_pt, seg in reversed(pts_seq):
+        if seg[0] == "L":
+            rev_segs.append(("L", float(prev_pt[0]), float(prev_pt[1])))
+        elif seg[0] == "C":
+            rev_segs.append((
+                "C",
+                float(seg[3]), float(seg[4]),
+                float(seg[1]), float(seg[2]),
+                float(prev_pt[0]), float(prev_pt[1]),
+            ))
+    return cur, rev_segs
+
+
+def _reverse_subpath(sp: Subpath) -> Subpath:
+    """Reverse orientation of a closed Subpath."""
+    if not sp or sp[0][0] != "M":
+        return sp
+    start = (float(sp[0][1]), float(sp[0][2]))
+    body = [s for s in sp[1:] if s[0] != "Z"]
+    if not body:
+        return sp
+    new_start, rev_body = _reverse_segments(start, body)
+    return (("M", float(new_start[0]), float(new_start[1])),) + tuple(rev_body) + (("Z",),)
+
+
+def _assemble_region_subpaths(
+    chain_refs: list[tuple[int, bool]],
+    fitted_chains: list[dict[str, Any]],
+) -> tuple[Subpath, ...]:
+    """Stitch directed edge chains belonging to one region into closed Subpaths."""
+    subpaths: list[Subpath] = []
+    open_edges: list[tuple[tuple[float, float], tuple[float, float], list[Segment]]] = []
+
+    for cidx, fwd in chain_refs:
+        fc = fitted_chains[cidx]
+        if fc["closed"]:
+            sp = fc["sp_fwd"] if fwd else fc["sp_rev"]
+            subpaths.append(sp)
+        else:
+            if fwd:
+                open_edges.append((fc["start"], fc["end"], fc["segs_fwd"]))
+            else:
+                open_edges.append((fc["end"], fc["start"], fc["segs_rev"]))
+
+    if open_edges:
+        # Stitch open edges into closed loops by matching exact endpoint keys
+        def _key(p: tuple[float, float]) -> tuple[int, int]:
+            return (int(round(p[0] * 100)), int(round(p[1] * 100)))
+
+        by_start: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for idx, (s, _, _) in enumerate(open_edges):
+            by_start[_key(s)].append(idx)
+
+        used = [False] * len(open_edges)
+        for i in range(len(open_edges)):
+            if used[i]:
+                continue
+            used[i] = True
+            s0, cur_end, segs0 = open_edges[i]
+            loop_segs: list[Segment] = [("M", float(s0[0]), float(s0[1]))] + list(segs0)
+            k0 = _key(s0)
+            guard = 0
+            while _key(cur_end) != k0 and guard < len(open_edges) + 2:
+                guard += 1
+                nxt_list = by_start.get(_key(cur_end), [])
+                nxt_idx = next((idx for idx in nxt_list if not used[idx]), None)
+                if nxt_idx is None:
+                    break
+                used[nxt_idx] = True
+                _, nxt_end, nxt_segs = open_edges[nxt_idx]
+                loop_segs.extend(nxt_segs)
+                cur_end = nxt_end
+            loop_segs.append(("Z",))
+            subpaths.append(tuple(loop_segs))
+
+    return tuple(subpaths)
+
+
+def vectorize_planar(
+    cleaned_rgba: Image.Image,
+    profile: ImageProfile,
+    on_progress: Callable[[str, float], None] | None = None,
+    on_path: Callable[[str], None] | None = None,
+    cancel_token: Any = None,
+) -> tuple[str, list[str], int]:
+    """Run Planar Sub-Pixel Boundary Tracing on `cleaned_rgba`."""
+    rgba = cleaned_rgba.convert("RGBA")
+    w, h = rgba.size
+    svg_header = f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" shape-rendering="geometricPrecision">'
+
+    if rgba.getextrema()[3][1] == 0:
+        if on_progress:
+            on_progress("optimize", 1.0)
+        return f"{svg_header}\n</svg>", [], 0
+
+    if on_progress:
+        on_progress("segment", 0.15)
+
+    labels, region_colors, region_areas = build_region_label_map(rgba, profile)
+    if not region_colors:
+        if on_progress:
+            on_progress("optimize", 1.0)
+        return f"{svg_header}\n</svg>", [], 0
+
+    if cancel_token is not None and getattr(cancel_token, "is_cancelled", lambda: False)():
+        return f"{svg_header}\n</svg>", [], 0
+
+    if on_progress:
+        on_progress("trace", 0.35)
+
+    chains, region_chains = _extract_planar_chains(labels)
+    src_rgb = np.asarray(rgba.convert("RGB"), dtype=np.uint8)
+    grad_map = compute_gradient_map(src_rgb)
+
+    scale = max(0.6, min(4.0, max(w, h) / 1000.0))
+    curve_tol = float(getattr(profile, "curve_tol", 0.5) or 0.5)
+    smooth_sigma = float(getattr(profile, "smooth_sigma", 3.5) or 3.5)
+
+    if on_progress:
+        on_progress("fit", 0.55)
+
+    fitted_chains: list[dict[str, Any]] = []
+    for ch in chains:
+        if cancel_token is not None and getattr(cancel_token, "is_cancelled", lambda: False)():
+            break
+        pts = ch["pts"]
+        if ch["closed"]:
+            sp_fwd = _fit_closed_chain(pts, grad_map, scale, curve_tol, smooth_sigma)
+            sp_rev = _reverse_subpath(sp_fwd)
+            fitted_chains.append({"closed": True, "sp_fwd": sp_fwd, "sp_rev": sp_rev})
+        else:
+            segs_fwd = _fit_open_chain(pts, grad_map, scale, curve_tol, smooth_sigma)
+            end_pt, segs_rev = _reverse_segments(pts[0], segs_fwd)
+            fitted_chains.append({
+                "closed": False,
+                "start": pts[0],
+                "end": pts[-1],
+                "segs_fwd": segs_fwd,
+                "segs_rev": segs_rev,
+            })
+
+    # Order regions from largest area to smallest for clean painter's order
+    sorted_rids = sorted(region_chains.keys(), key=lambda rid: -region_areas.get(rid, 0))
+    do_primitives = bool(getattr(profile, "fit_primitives", True))
+    do_gradients = bool(getattr(profile, "fit_gradients", True))
+
+    elements: list[str] = []
+    elem_metas: list[PathItem] = []
+    color_counts: dict[str, int] = {}
+
+    total_r = max(1, len(sorted_rids))
+    for idx_r, rid in enumerate(sorted_rids):
+        if cancel_token is not None and getattr(cancel_token, "is_cancelled", lambda: False)():
+            break
+        subpaths = _assemble_region_subpaths(region_chains[rid], fitted_chains)
+        if not subpaths:
+            continue
+        fill = _rgb_to_hex(region_colors[rid])
+        color_counts[fill] = color_counts.get(fill, 0) + 1
+        d_str = serialize_path(subpaths)
+        extra = ' fill-rule="evenodd"' if len(subpaths) > 1 else ""
+        tag = f'<path d="{d_str}" fill="{fill}"{extra}/>'
+
+        parsed = parse_path_item(tag, {"d": d_str, "fill": fill})
+        if do_primitives and parsed is not None and len(parsed.subpaths) == 1 and len(parsed.rings) == 1:
+            prim = try_convert_primitive(parsed.rings[0], fill, parsed.area, "")
+            if prim is not None:
+                tag = prim
+
+        elements.append(tag)
+        if parsed is not None:
+            elem_metas.append(parsed)
+        else:
+            # Dummy fallback item if needed
+            elem_metas.append(parse_path_item(f'<path d="{d_str}" fill="{fill}"/>', {"d": d_str, "fill": fill}))  # type: ignore[arg-type]
+
+        if on_path is not None:
+            on_path(tag)
+        if on_progress is not None and (idx_r % 8 == 0 or idx_r == total_r - 1):
+            on_progress("fit", 0.55 + 0.35 * ((idx_r + 1) / total_r))
+
+    defs_xml = ""
+    if do_gradients and elements and len(elem_metas) == len(elements) and all(m is not None for m in elem_metas):
+        elements, defs_xml = apply_linear_gradients(
+            elements, elem_metas, src_rgb, min_area=max(120.0, 140.0 * scale * scale)
+        )
+
+    if on_progress is not None:
+        on_progress("optimize", 1.0)
+
+    body = (f"{defs_xml}\n" if defs_xml else "") + "\n".join(elements)
+    final_svg = f"{svg_header}\n{body}\n</svg>"
+    palette = [c for c, _ in sorted(color_counts.items(), key=lambda kv: -kv[1])][:24]
+    return final_svg, palette, len(elements)

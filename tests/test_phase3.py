@@ -219,5 +219,39 @@ def test_subpixel_gradient_snapping_and_straight_line_locking():
     assert l_count >= 3
 
 
+def test_planar_tracer_t_junction_transparent_hole_and_streaming():
+    from pipeline.analyzer import analyze_image
+    from pipeline.planar_tracer import vectorize_planar
+
+    # 1. Transparent RGBA image with a yellow donut (outer circle + transparent hole)
+    img = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse([15, 15, 105, 105], fill=(245, 200, 45, 255))
+    draw.ellipse([40, 40, 80, 80], fill=(0, 0, 0, 0))
+    prof = analyze_image(img.convert("RGB"), profile_name="logo")
+    streamed: list[str] = []
+    prog: list[tuple[str, float]] = []
+    svg, palette, count = vectorize_planar(
+        img, prof,
+        on_progress=lambda st, p: prog.append((st, p)),
+        on_path=lambda xml: streamed.append(xml),
+    )
+    assert count == 1
+    assert len(streamed) == 1
+    assert prog[-1] == ("optimize", 1.0)
+    assert 'fill-rule="evenodd"' in svg
+    assert "#ffffff" not in [c.lower() for c in palette]
+
+    # 2. Three-color T-junction image
+    img3 = Image.new("RGBA", (100, 100), (20, 40, 160, 255))
+    d3 = ImageDraw.Draw(img3)
+    d3.rectangle([50, 0, 99, 49], fill=(220, 60, 40, 255))
+    d3.rectangle([0, 50, 99, 99], fill=(240, 200, 50, 255))
+    svg3, pal3, cnt3 = vectorize_planar(img3, analyze_image(img3.convert("RGB"), profile_name="logo"))
+    assert cnt3 == 3
+    assert len(pal3) == 3
+
+
+
 
 
