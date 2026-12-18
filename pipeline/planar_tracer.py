@@ -187,9 +187,26 @@ def build_region_label_map(
     color_ids = np.zeros((h, w), dtype=np.int32)
     color_ids[fg_mask] = nearest
 
-    # Morphological majority clean on color_ids to remove 1px anti-aliased fringe ribbons
-    color_ids = ndimage.median_filter(color_ids, size=3)
-    color_ids = np.where(fg_mask, color_ids, 0)
+    # V-tip-preserving isolated-pixel cleanup: only flip a foreground pixel if <= 1
+    # of its 4-neighbors shares its color_id (preserves 2px sharp V-tips & wedges!).
+    c_up = np.roll(color_ids, 1, axis=0)
+    c_dn = np.roll(color_ids, -1, axis=0)
+    c_lf = np.roll(color_ids, 1, axis=1)
+    c_rt = np.roll(color_ids, -1, axis=1)
+    same_nbrs = (
+        (c_up == color_ids).astype(np.int32)
+        + (c_dn == color_ids).astype(np.int32)
+        + (c_lf == color_ids).astype(np.int32)
+        + (c_rt == color_ids).astype(np.int32)
+    )
+    iso = fg_mask & (color_ids > 0) & (same_nbrs <= 1)
+    if np.any(iso):
+        iy, ix = np.where(iso)
+        for y, x in zip(iy.tolist(), ix.tolist()):
+            cands = [int(c_up[y, x]), int(c_dn[y, x]), int(c_lf[y, x]), int(c_rt[y, x])]
+            fg_c = [c for c in cands if c > 0 and c != color_ids[y, x]]
+            if fg_c:
+                color_ids[y, x] = max(set(fg_c), key=fg_c.count)
 
     # Connected-component labeling per unique color_id (4-connectivity)
     labels = np.zeros((h, w), dtype=np.int32)
@@ -214,13 +231,37 @@ def build_region_label_map(
     base_speckle = float(getattr(profile, "min_speckle_area", 4.0) or 4.0)
     min_speckle = max(24, int(round(base_speckle * scale * scale * 9.0)))
 
-    # Absorb tiny speckles into their dominant FOREGROUND 4-neighbor (c > 0, never punch holes!)
-    for _ in range(5):
+    # Absorb tiny speckles & thin 1-3px anti-aliased border ribbons into dominant foreground neighbor
+    for pass_idx in range(6):
+        is_small = np.zeros_like(labels, dtype=bool)
         small_ids = np.where((areas > 0) & (areas < min_speckle))[0]
         small_ids = small_ids[small_ids != 0]
-        if small_ids.size == 0:
+        if small_ids.size > 0:
+            is_small |= np.isin(labels, small_ids)
+
+        # On pass 0..1 also detect thin anti-aliased border ribbons (thickness = area / perim < 1.5*scale)
+        if pass_idx < 2:
+            b_h = labels[:, 1:] != labels[:, :-1]
+            b_v = labels[1:, :] != labels[:-1, :]
+            perim_arr = np.zeros(len(areas), dtype=np.int32)
+            np.add.at(perim_arr, labels[:, 1:][b_h], 1)
+            np.add.at(perim_arr, labels[:, :-1][b_h], 1)
+            np.add.at(perim_arr, labels[1:, :][b_v], 1)
+            np.add.at(perim_arr, labels[:-1, :][b_v], 1)
+            max_ribbon_area = int(round(1600 * scale * scale))
+            thin_mask = (
+                (areas > 0)
+                & (areas < max_ribbon_area)
+                & (perim_arr > 0)
+                & ((areas / np.maximum(perim_arr, 1)) < 1.45 * scale)
+            )
+            thin_ids = np.where(thin_mask)[0]
+            thin_ids = thin_ids[thin_ids != 0]
+            if thin_ids.size > 0:
+                is_small |= np.isin(labels, thin_ids)
+
+        if not np.any(is_small):
             break
-        is_small = np.isin(labels, small_ids)
         up = np.roll(labels, 1, axis=0)
         dn = np.roll(labels, -1, axis=0)
         lf = np.roll(labels, 1, axis=1)
@@ -407,9 +448,23 @@ def _fit_open_chain(
         ]
 
     step = max(1.0, 1.35 * scale)
-    eff_sigma = (smooth_sigma * 0.85 if grad_map is not None else smooth_sigma) * scale
-    tol = max(0.35, curve_tol * 0.9 * scale)
-    straight_tol = max(0.45, 0.55 * scale)
+    # Detect soft gradient bands (low image gradient along chain) -> smooth & straighten more strongly
+    is_soft_gradient = False
+    if grad_map is not None and len(work) >= 4:
+        gh, gw = grad_map.shape
+        wy = np.clip(np.round([p[1] for p in work]).astype(np.int32), 0, gh - 1)
+        wx = np.clip(np.round([p[0] for p in work]).astype(np.int32), 0, gw - 1)
+        if float(grad_map[wy, wx].mean()) < 16.0:
+            is_soft_gradient = True
+
+    if is_soft_gradient:
+        eff_sigma = smooth_sigma * 1.50 * scale
+        tol = max(0.55, curve_tol * 1.25 * scale)
+        straight_tol = max(0.75, 0.90 * scale)
+    else:
+        eff_sigma = (smooth_sigma * 0.85 if grad_map is not None else smooth_sigma) * scale
+        tol = max(0.35, curve_tol * 0.9 * scale)
+        straight_tol = max(0.45, 0.55 * scale)
 
     breaks = [0] + internal_corners + [len(work) - 1]
     all_segs: list[Segment] = []

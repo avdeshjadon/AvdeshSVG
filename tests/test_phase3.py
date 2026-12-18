@@ -252,6 +252,28 @@ def test_planar_tracer_t_junction_transparent_hole_and_streaming():
     assert len(pal3) == 3
 
 
+def test_v_tip_preservation_and_thin_ribbon_suppression():
+    from pipeline.analyzer import analyze_image
+    from pipeline.outline import open_corner_indices
+    from pipeline.planar_tracer import build_region_label_map
+
+    # Sharp V-wedge (turning angle > 120 deg) must be detected as an internal corner
+    v_pts = [(0.0, 0.0), (5.0, 10.0), (10.0, 20.0), (15.0, 30.0), (18.0, 15.0), (21.0, 0.0)]
+    corners = open_corner_indices(v_pts, corner_angle=56.0, min_arm=5.0)
+    assert 3 in corners
+
+    # Thin 1px anti-aliased fringe ribbon between black & yellow should be absorbed
+    img = Image.new("RGBA", (120, 120), (255, 205, 75, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([20, 20, 100, 100], fill=(30, 30, 48, 255))
+    # 1px intermediate gray-brown fringe along one edge
+    draw.line([(20, 19), (100, 19)], fill=(120, 105, 70, 255), width=1)
+    prof = analyze_image(img.convert("RGB"), profile_name="logo")
+    labels, colors, _ = build_region_label_map(img, prof)
+    assert len(colors) <= 2
+
+
+
 
 
 

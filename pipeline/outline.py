@@ -96,16 +96,19 @@ def macro_corner_indices(
     if total < 6.0 * min_arm:
         return []
 
-    t_tight = _turn_angles(ext, cum, n, max(2.0, 0.40 * min_arm))
+    t_tight = _turn_angles(ext, cum, n, max(2.0, 0.35 * min_arm))
     t1 = _turn_angles(ext, cum, n, min_arm)
     t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 5.0 * min_arm else t1
     # Multi-scale confidence: true corners concentrate their turn at the vertex,
-    # whereas smooth rounded caps spread their turn linearly across the arc.
+    # and acute V-tips (t_tight >= 95 deg) are always preserved even on short arms.
     cand = np.where(
-        (t_tight >= 0.65 * corner_angle)
-        & (t_tight >= 0.52 * t1)
-        & (t1 >= corner_angle)
-        & (t2 >= 0.65 * corner_angle)
+        (t_tight >= 95.0)
+        | (
+            (t_tight >= 0.65 * corner_angle)
+            & (t_tight >= 0.52 * t1)
+            & (t1 >= corner_angle)
+            & (t2 >= 0.65 * corner_angle)
+        )
     )[0]
     if cand.size == 0:
         return []
@@ -170,7 +173,7 @@ def open_corner_indices(
 
         t_tight = _ang(k_t, j_t)
         t1 = _ang(k_1, j_1)
-        if t_tight >= 0.65 * corner_angle and t1 >= corner_angle and t_tight >= 0.52 * t1:
+        if t_tight >= 95.0 or (t_tight >= 0.65 * corner_angle and t1 >= corner_angle and t_tight >= 0.52 * t1):
             score = (0.5 * t_tight + 0.5 * t1) * min(1.5, t_tight / max(t1, 1e-6))
             cand_scores.append((score, i))
 
