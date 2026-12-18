@@ -56,6 +56,55 @@ from pipeline.outline import (
 )
 
 
+def _rgb_to_oklab_arr(rgb: np.ndarray) -> np.ndarray:
+    """Vectorized sRGB uint8 (N, 3) -> perceptual Oklab (N, 3) float32."""
+    c = rgb.astype(np.float32) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    m_lms = np.array(
+        [
+            [0.4122214708, 0.5363325363, 0.0514459929],
+            [0.2119034982, 0.6806995451, 0.1073969566],
+            [0.0883024619, 0.2817188376, 0.6299787005],
+        ],
+        dtype=np.float32,
+    )
+    lms = np.cbrt(np.maximum(0.0, lin @ m_lms.T))
+    m_ok = np.array(
+        [
+            [0.2104542553, 0.7936177850, -0.0040720468],
+            [1.9779984951, -2.4285922050, 0.4505937099],
+            [0.0259040371, 0.7827717662, -0.8086757660],
+        ],
+        dtype=np.float32,
+    )
+    return lms @ m_ok.T
+
+
+def _oklab_to_rgb_arr(oklab: np.ndarray) -> np.ndarray:
+    """Vectorized perceptual Oklab (N, 3) float32 -> sRGB uint8 (N, 3)."""
+    m_inv_ok = np.array(
+        [
+            [1.0, 0.3963377774, 0.2158037573],
+            [1.0, -0.1055613458, -0.0638541728],
+            [1.0, -0.0894841775, -1.2914855480],
+        ],
+        dtype=np.float32,
+    )
+    lms_c = oklab @ m_inv_ok.T
+    lms = lms_c * lms_c * lms_c
+    m_inv_lms = np.array(
+        [
+            [4.0767416621, -3.3077115913, 0.2309699292],
+            [-1.2684380046, 2.6097574011, -0.3413193965],
+            [-0.0041960863, -0.7034186147, 1.7076147010],
+        ],
+        dtype=np.float32,
+    )
+    lin = np.clip(lms @ m_inv_lms.T, 0.0, 1.0)
+    srgb = np.where(lin <= 0.0031308, 12.92 * lin, 1.055 * np.power(lin, 1.0 / 2.4) - 0.055)
+    return np.clip(np.round(srgb * 255.0), 0, 255).astype(np.uint8)
+
+
 def _rgb_to_lab_arr(rgb: np.ndarray) -> np.ndarray:
     """Vectorized sRGB uint8 (N, 3) -> CIE Lab (N, 3) float32."""
     c = rgb.astype(np.float32) / 255.0
@@ -281,31 +330,47 @@ def build_region_label_map(
         c0 = raw_pal[0]
         kept_rgbs = [(int(c0[0]), int(c0[1]), int(c0[2]))]
 
-    # Assign every foreground pixel to its nearest kept canonical color (vectorized)
-    pal_arr = np.asarray(kept_rgbs, dtype=np.float32)
-    fg_vals = smooth_rgb[fg_mask].astype(np.float32)
-    nearest = np.empty(len(fg_vals), dtype=np.int32)
+    # Seed K-Means in Oklab from color-cube balanced MedianCut (rastertrace quantize.js style)
+    kept_ok = _rgb_to_oklab_arr(np.asarray(kept_rgbs, dtype=np.uint8))
+    sample_ok = _rgb_to_oklab_arr(balanced_pix)
+    for _ in range(6):
+        d2_s = ((sample_ok[:, None, :] - kept_ok[None, :, :]) ** 2).sum(axis=2)
+        assign = np.argmin(d2_s, axis=1)
+        new_ok = kept_ok.copy()
+        for ci in range(len(kept_ok)):
+            m = assign == ci
+            if np.any(m):
+                new_ok[ci] = sample_ok[m].mean(axis=0)
+        if np.allclose(new_ok, kept_ok, atol=1e-4):
+            break
+        kept_ok = new_ok
+    refined_u8 = _oklab_to_rgb_arr(kept_ok)
+    kept_rgbs = [(int(r), int(g), int(b)) for r, g, b in refined_u8.tolist()]
+
+    # Assign every foreground pixel to its nearest kept canonical color in perceptual Oklab
+    fg_ok = _rgb_to_oklab_arr(smooth_rgb[fg_mask])
+    nearest = np.empty(len(fg_ok), dtype=np.int32)
     chunk = 131072
-    for start in range(0, len(fg_vals), chunk):
-        sl = fg_vals[start : start + chunk]
-        d2 = ((sl[:, None, :] - pal_arr[None, :, :]) ** 2).sum(axis=2)
+    for start in range(0, len(fg_ok), chunk):
+        sl = fg_ok[start : start + chunk]
+        d2 = ((sl[:, None, :] - kept_ok[None, :, :]) ** 2).sum(axis=2)
         nearest[start : start + chunk] = np.argmin(d2, axis=1) + 1
 
     color_ids = np.zeros((h, w), dtype=np.int32)
     color_ids[fg_mask] = nearest
 
-    # Strong Potts / MRF spatial regularization (lam = 1400 in RGB^2 units)
-    # Produces clean, smooth gradient boundaries and eliminates noisy patches.
-    lam = 1400.0
-    fg_rgb_f = smooth_rgb.astype(np.float32)
+    # Strong Potts / MRF spatial regularization in perceptual Oklab (0.014 in Oklab^2 ~= 1400 in RGB^2)
+    lam = 0.014
+    fg_ok_img = np.zeros((h, w, 3), dtype=np.float32)
+    fg_ok_img[fg_mask] = fg_ok
     for _ in range(4):
         c_up = np.roll(color_ids, 1, axis=0)
         c_dn = np.roll(color_ids, -1, axis=0)
         c_lf = np.roll(color_ids, 1, axis=1)
         c_rt = np.roll(color_ids, -1, axis=1)
         cur_c = np.clip(color_ids - 1, 0, len(kept_rgbs) - 1)
-        cur_rgb = pal_arr[cur_c]
-        cur_d2 = ((fg_rgb_f - cur_rgb) ** 2).sum(axis=2)
+        cur_ok = kept_ok[cur_c]
+        cur_d2 = ((fg_ok_img - cur_ok) ** 2).sum(axis=2)
         cur_agree = (
             (c_up == color_ids).astype(np.float32)
             + (c_dn == color_ids).astype(np.float32)
@@ -319,8 +384,8 @@ def build_region_label_map(
             if not np.any(cand_valid):
                 continue
             nc_idx = np.clip(nbr_arr - 1, 0, len(kept_rgbs) - 1)
-            nc_rgb = pal_arr[nc_idx]
-            nc_d2 = ((fg_rgb_f - nc_rgb) ** 2).sum(axis=2)
+            nc_ok = kept_ok[nc_idx]
+            nc_d2 = ((fg_ok_img - nc_ok) ** 2).sum(axis=2)
             nc_agree = (
                 (c_up == nbr_arr).astype(np.float32)
                 + (c_dn == nbr_arr).astype(np.float32)
