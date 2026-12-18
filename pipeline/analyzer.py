@@ -46,7 +46,7 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
     quant = (arr // 24).reshape(-1, 3)
     unique_bins = int(np.unique(quant, axis=0).shape[0])
 
-    if max_dim < 900:
+    if max_dim <= 1024:
         upscale_factor = 2
     else:
         upscale_factor = 1
@@ -59,16 +59,16 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
             width=w,
             height=h,
             upscale_factor=upscale_factor,
-            bilateral_passes=2 if is_low_res else 1,
-            sigma_color=0.06 if is_low_res else 0.035,
-            filter_speckle=14 if is_low_res else 10,
-            color_precision=5 if is_low_res else 6,
-            layer_difference=28 if is_low_res else 22,
+            bilateral_passes=2 if is_low_res else 0,
+            sigma_color=0.05 if is_low_res else 0.03,
+            filter_speckle=14 if is_low_res else 6,
+            color_precision=5 if is_low_res else 7,
+            layer_difference=26 if is_low_res else 14,
             corner_threshold=45,
-            length_threshold=4.5,
+            length_threshold=3.5,
             splice_threshold=45,
-            simplify=0.4,
-            max_colors=16 if is_low_res else 24,
+            simplify=0.25 if is_low_res else None,
+            max_colors=16 if is_low_res else None,
         )
 
     if flat_ratio >= 0.50 and unique_bins <= 180:
@@ -77,31 +77,31 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
             width=w,
             height=h,
             upscale_factor=upscale_factor,
-            bilateral_passes=2 if is_low_res else 1,
-            sigma_color=0.06 if is_low_res else 0.035,
-            filter_speckle=12 if is_low_res else 8,
-            color_precision=5 if is_low_res else 6,
-            layer_difference=28 if is_low_res else 20,
+            bilateral_passes=2 if is_low_res else 0,
+            sigma_color=0.05 if is_low_res else 0.03,
+            filter_speckle=12 if is_low_res else 4,
+            color_precision=5 if is_low_res else 7,
+            layer_difference=24 if is_low_res else 12,
             corner_threshold=45,
-            length_threshold=4.5,
+            length_threshold=2.8,
             splice_threshold=45,
-            simplify=0.4,
-            max_colors=20 if is_low_res else 32,
+            simplify=0.25 if is_low_res else None,
+            max_colors=24 if is_low_res else None,
         )
 
     return ImageProfile(
         kind="artwork",
         width=w,
         height=h,
-        upscale_factor=min(2, upscale_factor),
-        bilateral_passes=1,
+        upscale_factor=upscale_factor,
+        bilateral_passes=1 if is_low_res else 0,
         sigma_color=0.04,
-        filter_speckle=6,
-        color_precision=6,
-        layer_difference=16,
-        corner_threshold=50,
-        length_threshold=3.5,
+        filter_speckle=4 if is_low_res else 2,
+        color_precision=8,
+        layer_difference=8,
+        corner_threshold=45,
+        length_threshold=2.5,
         splice_threshold=45,
         simplify=None,
-        max_colors=48,
+        max_colors=None,
     )

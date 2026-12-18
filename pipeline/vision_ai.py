@@ -110,12 +110,14 @@ def preprocess_with_vision_ai(
     tensor = torch.from_numpy(img_np).permute(2, 0, 1).unsqueeze(0).float().to(device) / 255.0
 
     with torch.no_grad():
-        tensor = _edge_gated_bilateral(
-            tensor,
-            passes=profile.bilateral_passes,
-            sigma_color=profile.sigma_color,
-        )
-        tensor = _clean_isolated_pixels(tensor)
+        if profile.bilateral_passes > 0:
+            tensor = _edge_gated_bilateral(
+                tensor,
+                passes=profile.bilateral_passes,
+                sigma_color=profile.sigma_color,
+            )
+        if is_low_res:
+            tensor = _clean_isolated_pixels(tensor)
 
     out_np = (
         tensor.squeeze(0).permute(1, 2, 0).clamp(0.0, 1.0).cpu() * 255.0
