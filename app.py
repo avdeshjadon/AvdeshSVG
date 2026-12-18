@@ -14,14 +14,12 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from pipeline import VectorizePipeline
-from setup_weights import WeightsReport, discover_and_organize_weights, print_report
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp"}
 
 app = FastAPI(title="AvdeshSVG · Hybrid Vectorizer", version="2.0.0")
 
-_weights_report: WeightsReport | None = None
 _pipeline: VectorizePipeline | None = None
 
 
@@ -769,12 +767,7 @@ async def index() -> HTMLResponse:
 
 @app.get("/api/status")
 async def status() -> JSONResponse:
-    global _weights_report
-    if _weights_report is None:
-        _weights_report = discover_and_organize_weights()
-    payload = _weights_report.to_dict()
-    payload.update({"status_badge": "Engine Ready", "status_tone": "mint"})
-    return JSONResponse(payload)
+    return JSONResponse({"status": "ready", "status_badge": "Engine Ready", "status_tone": "mint"})
 
 
 @app.post("/api/convert")
@@ -840,22 +833,14 @@ async def convert_image_stream(file: UploadFile = File(...)) -> StreamingRespons
 
 
 def main() -> int:
-    global _weights_report, _pipeline
+    global _pipeline
 
-    parser = argparse.ArgumentParser(description="Launch the AvdeshSVG Hybrid Vectorizer.")
-    parser.add_argument(
-        "--weights-dir",
-        type=str,
-        default=None,
-        help="Optional directory to scan for local model files.",
-    )
+    parser = argparse.ArgumentParser(description="Launch AvdeshSVG Studio.")
     parser.add_argument("--host", type=str, default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     parser.add_argument("--port", type=int, default=7860, help="Bind port (default: 7860).")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser.")
     args = parser.parse_args()
 
-    _weights_report = discover_and_organize_weights(weights_dir=args.weights_dir)
-    print_report(_weights_report)
     _pipeline = VectorizePipeline()
 
     url = f"http://{args.host}:{args.port}"
