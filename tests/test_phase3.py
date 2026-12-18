@@ -87,3 +87,25 @@ def test_centerline_engine_for_thin_line_art_and_pipeline_routing():
     res = VectorizePipeline().run(_png_bytes(img), profile_name="line_art")
     assert res["svg"].startswith("<svg")
     assert 'fill="none"' in res["svg"]
+
+
+def test_linear_gradient_detection_emits_defs_and_url_fill():
+    # Create a 200x200 image with a smooth diagonal linear gradient
+    xs = np.linspace(0.0, 1.0, 200)[None, :]
+    ys = np.linspace(0.0, 1.0, 200)[:, None]
+    t = 0.5 * (xs + ys)
+    r = np.clip((255 * (1.0 - t) + 180 * t), 0, 255).astype(np.uint8)
+    g = np.clip((210 * (1.0 - t) + 230 * t), 0, 255).astype(np.uint8)
+    b = np.clip((90 * (1.0 - t) + 245 * t), 0, 255).astype(np.uint8)
+    src_rgb = np.stack([r, g, b], axis=-1)
+
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">'
+        '<path d="M 10 10 L 190 10 L 190 190 L 10 190 Z" fill="#dcdcaa"/>'
+        "</svg>"
+    )
+    polished, _, count = polish_svg(svg, 200, 200, source_rgb=src_rgb)
+    assert count == 1
+    assert "<linearGradient" in polished
+    assert 'fill="url(#grad_1)"' in polished
+

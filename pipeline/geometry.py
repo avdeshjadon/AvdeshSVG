@@ -29,6 +29,7 @@ from editor.primitives import fit_ellipse_points
 from editor.svgpath import Subpath, flatten_subpath, parse_path, serialize_path
 from pipeline.analyzer import ImageProfile
 from pipeline.boundary_graph import build_shared_boundary_graph
+from pipeline.gradients import apply_linear_gradients
 
 SVG_PATTERN = re.compile(r"<svg\b.*?</svg>", re.DOTALL | re.IGNORECASE)
 PATH_TAG_PATTERN = re.compile(r"<path\b[^>]*?/?>", re.IGNORECASE)
@@ -753,6 +754,7 @@ def polish_svg(
     width: int,
     height: int,
     profile: ImageProfile | None = None,
+    source_rgb: np.ndarray | None = None,
 ) -> tuple[str, list[str], int]:
     """Full Phase 2 SVG refinement: perceptual noise pruning, CIEDE2000 color
     optimization, adaptive smoothing + Schneider cubic Bezier fitting, primitive
@@ -841,7 +843,7 @@ def polish_svg(
         if do_primitives and it.bakeable and len(it.subpaths) == 1 and len(it.rings) == 1:
             prim = _try_convert_primitive(it.rings[0], fill, it.area, baked_extra)
             if prim is not None:
-                item_plans.append({"primitive": prim})
+                item_plans.append({"primitive": prim, "item": it})
                 continue
 
         if curve_tol <= 0.0 or not it.bakeable:
@@ -923,9 +925,11 @@ def polish_svg(
         )
 
     elements: list[str] = []
+    elem_metas: list[Any] = []
     for plan in item_plans:
         if "primitive" in plan:
             elements.append(plan["primitive"])
+            elem_metas.append(plan["item"])
             continue
         if "passthrough" in plan:
             it = plan["passthrough"]
@@ -934,6 +938,7 @@ def polish_svg(
                 elements.append(FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1))
             else:
                 elements.append(it.tag_str)
+            elem_metas.append(it)
             continue
 
         new_subpaths: list[Subpath] = []
@@ -970,8 +975,20 @@ def polish_svg(
             elements.append(FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1))
         else:
             elements.append(it.tag_str)
+        elem_metas.append(it)
 
-    final_svg = f"{svg_header}\n" + "\n".join(elements) + "\n</svg>"
+    defs_xml = ""
+    do_gradients = getattr(profile, "fit_gradients", True) if profile else True
+    if do_gradients and source_rgb is not None and elements:
+        elements, defs_xml = apply_linear_gradients(
+            elements,
+            elem_metas,
+            source_rgb,
+            min_area=max(250.0, 400.0 * scale * scale),
+        )
+
+    body = (f"{defs_xml}\n" if defs_xml else "") + "\n".join(elements)
+    final_svg = f"{svg_header}\n{body}\n</svg>"
 
     counts: dict[str, int] = {}
     for c in FILL_HEX_PATTERN.findall(final_svg):

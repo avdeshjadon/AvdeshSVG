@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+import numpy as np
 from PIL import Image
 import vtracer
 
@@ -65,7 +66,8 @@ def vectorize_image(cleaned_rgba: Image.Image, profile: ImageProfile) -> tuple[s
         return vectorize_centerline(rgba, curve_tol=profile.curve_tol)
     prepped = _prepare_multi_engine_input(rgba, profile)
     raw_svg = vtracer.convert_pixels(prepped.tobytes(), prepped.width, prepped.height, config=_build_config(profile))
-    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile)
+    src_rgb = np.asarray(rgba.convert("RGB"), dtype=np.uint8)
+    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile, source_rgb=src_rgb)
 
 
 def vectorize_image_stream(
@@ -106,4 +108,5 @@ def vectorize_image_stream(
         prepped.height,
         **kwargs,
     )
-    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile)
+    src_rgb = np.asarray(rgba.convert("RGB"), dtype=np.uint8)
+    return polish_svg(raw_svg, prepped.width, prepped.height, profile=profile, source_rgb=src_rgb)

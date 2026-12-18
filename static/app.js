@@ -57,6 +57,7 @@
     undoBtn: $('#undo-btn'),
     redoBtn: $('#redo-btn'),
     exportBtn: $('#export-btn'),
+    eraseBgBtn: $('#erase-bg-btn'),
   };
 
   function esc(s) {
@@ -218,18 +219,16 @@
       if (e.is_gradient) {
         return `<div class="palette-row" data-color="gradient">
           <span class="swatch" style="background:linear-gradient(135deg,#6d4bd8,#f8df88)"></span>
-          <div class="palette-meta"><div class="palette-hex">gradient</div><div class="palette-sub">${e.count} region${e.count === 1 ? '' : 's'}</div></div>
+          <div class="palette-meta"><div class="palette-sub">${e.count} region${e.count === 1 ? '' : 's'}</div></div>
         </div>`;
       }
       return `<div class="palette-row ${active}" data-color="${esc(e.color)}">
-        <span class="swatch" style="background:${esc(e.color)}"></span>
+        <label class="swatch-picker" title="Click or hover to change color">
+          <span class="swatch" style="background:${esc(e.color)}"></span>
+          <input type="color" value="${esc(e.color)}" aria-label="Change color" />
+        </label>
         <div class="palette-meta">
-          <div class="palette-hex">${esc(e.color)}</div>
           <div class="palette-sub">${e.count} region${e.count === 1 ? '' : 's'} · ${Math.round(e.area || 0)} px²</div>
-        </div>
-        <div class="palette-edit">
-          <input type="color" value="${esc(e.color)}" title="Recolor all uses" />
-          <button type="button" data-recolor="${esc(e.color)}">All</button>
         </div>
       </div>`;
     }).join('');
@@ -237,38 +236,58 @@
       const color = row.dataset.color;
       if (color === 'gradient') return;
       row.addEventListener('click', async (ev) => {
-        if (ev.target.closest('.palette-edit')) return;
+        if (ev.target.closest('.swatch-picker')) return;
         const data = await mutate('/palette/select', { color });
-        if (data) setStatus(`Selected ${data.result.region_ids.length} region(s) with ${color}.`);
+        if (data) setStatus(`Selected ${data.result.region_ids.length} region(s).`);
       });
       const input = $('input[type=color]', row);
-      const btn = $('button[data-recolor]', row);
-      btn.addEventListener('click', async (ev) => {
-        ev.stopPropagation();
-        const newColor = input.value;
-        const data = await mutate('/palette/recolor', { color, new_color: newColor }, `Recolored ${color} → ${newColor}.`);
-      });
-      input.addEventListener('click', ev => ev.stopPropagation());
+      const swatch = $('.swatch', row);
+      if (input) {
+        input.addEventListener('click', ev => ev.stopPropagation());
+        input.addEventListener('input', () => {
+          if (swatch) swatch.style.background = input.value;
+        });
+        input.addEventListener('change', async () => {
+          const newColor = input.value;
+          if (newColor.toLowerCase() !== color.toLowerCase()) {
+            await mutate('/palette/recolor', { color, new_color: newColor }, 'Updated palette color.');
+          }
+        });
+      }
     });
   }
 
-  // --- Regions -------------------------------------------------------------
+  // --- Layers (Regions) ----------------------------------------------------
   function renderRegions() {
     if (!state.doc) return;
     const regions = state.doc.regions;
     els.regionCount.textContent = String(regions.length);
     if (!regions.length) {
-      els.regionList.innerHTML = '<p class="empty-note">No regions in this document.</p>';
+      els.regionList.innerHTML = '<p class="empty-note">No layers in this document.</p>';
     } else {
+      const total = regions.length;
       const ordered = regions.slice().reverse();
-      els.regionList.innerHTML = ordered.map(r => `
+      els.regionList.innerHTML = ordered.map((r, i) => {
+        const isGrad = String(r.fill || '').toLowerCase().startsWith('url(');
+        const swatchBg = isGrad ? 'linear-gradient(135deg,#6d4bd8,#f8df88)' : esc(r.fill || '#000');
+        return `
         <div class="region-row ${state.selection.has(r.id) ? 'selected' : ''}" data-rid="${esc(r.id)}">
-          <span class="swatch" style="background:${esc(r.fill || '#000')}"></span>
-          <span class="rid">${esc(r.id)}</span>
-          <span class="rmeta">${fmtSize(r.area)} px²${r.holes ? ` · ${r.holes}h` : ''}${r.primitive ? ' · prim' : ''}</span>
-        </div>`).join('');
+          <span class="swatch" style="background:${swatchBg}"></span>
+          <span class="rid">Layer ${total - i} (${esc(r.id)})</span>
+          <span class="rmeta">${fmtSize(r.area)} px²${r.holes ? ` · ${r.holes}h` : ''}${r.primitive ? ' · prim' : ''}${isGrad ? ' · grad' : ''}</span>
+        </div>`;
+      }).join('');
       $$('.region-row', els.regionList).forEach(row => {
-        row.addEventListener('click', ev => selectRegions([row.dataset.rid], ev.shiftKey ? 'toggle' : 'replace'));
+        const rid = row.dataset.rid;
+        row.addEventListener('click', ev => selectRegions([rid], ev.shiftKey ? 'toggle' : 'replace'));
+        row.addEventListener('mouseenter', () => {
+          const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
+          if (pathEl) pathEl.classList.add('selected');
+        });
+        row.addEventListener('mouseleave', () => {
+          const pathEl = $(`#svg-layer [data-rid="${CSS.escape(rid)}"]`);
+          if (pathEl && !state.selection.has(rid)) pathEl.classList.remove('selected');
+        });
       });
     }
     renderRegionInfo();
@@ -341,11 +360,13 @@
       els.undoBtn.disabled = true;
       els.redoBtn.disabled = true;
       els.exportBtn.disabled = true;
+      if (els.eraseBgBtn) els.eraseBgBtn.disabled = true;
       return;
     }
     els.undoBtn.disabled = !state.doc.can_undo;
     els.redoBtn.disabled = !state.doc.can_redo;
     els.exportBtn.disabled = !state.sid;
+    if (els.eraseBgBtn) els.eraseBgBtn.disabled = !state.sid;
   }
 
   function renderInspector() {
@@ -502,8 +523,19 @@
       updateProgress('Tracing vector paths live…', null, f);
     } else if (ev.type === 'paths') {
       const svg = $('#live-preview-svg');
-      if (svg && Array.isArray(ev.items)) {
-        svg.insertAdjacentHTML('beforeend', ev.items.join(''));
+      if (svg && Array.isArray(ev.items) && ev.items.length) {
+        const chunkDoc = new DOMParser().parseFromString(
+          `<svg xmlns="http://www.w3.org/2000/svg">${ev.items.join('')}</svg>`,
+          'image/svg+xml'
+        );
+        const root = chunkDoc.documentElement;
+        if (root && root.tagName.toLowerCase() === 'svg') {
+          const frag = document.createDocumentFragment();
+          for (const node of Array.from(root.children)) {
+            frag.appendChild(document.importNode(node, true));
+          }
+          svg.appendChild(frag);
+        }
       }
       updateProgress(null, `${ev.count || 0} paths`, Math.min(0.92, 0.16 + (ev.count || 0) * 0.002));
     } else if (ev.type === 'reconcile') {
@@ -1031,6 +1063,7 @@
       bilateral_passes: Math.round(Number($('#tune-bilateral-passes').value)),
       sigma_color: Number($('#tune-sigma-color').value),
       fit_primitives: Boolean($('#tune-fit-primitives').checked),
+      fit_gradients: Boolean($('#tune-fit-gradients') ? $('#tune-fit-gradients').checked : true),
     };
     const up = Math.round(Number($('#tune-upscale').value));
     if (up > 0) ov.upscale_factor = up;
@@ -1051,6 +1084,9 @@
     setVal('tune-upscale', 0);
     if ($('#tune-fit-primitives') && preset.fit_primitives != null) {
       $('#tune-fit-primitives').checked = Boolean(preset.fit_primitives);
+    }
+    if ($('#tune-fit-gradients') && preset.fit_gradients != null) {
+      $('#tune-fit-gradients').checked = Boolean(preset.fit_gradients);
     }
     TUNE_SLIDERS.forEach(([id, valId, , fmt]) => {
       const el = $(`#${id}`);
@@ -1102,6 +1138,23 @@
   $('#tune-fit-primitives')?.addEventListener('change', () => {
     state.tuneCustomized = true;
     scheduleRevectorize();
+  });
+
+  $('#tune-fit-gradients')?.addEventListener('change', () => {
+    state.tuneCustomized = true;
+    scheduleRevectorize();
+  });
+
+  els.eraseBgBtn?.addEventListener('click', async () => {
+    if (!state.sid || state.busy) return;
+    els.eraseBgBtn.disabled = true;
+    try {
+      const tol = Number($('#bg-tolerance')?.value || 28);
+      await mutate('/background/analyze', { tolerance: tol });
+      await mutate('/background/apply', {}, 'Background erased.');
+    } finally {
+      updateToolbar();
+    }
   });
 
   $('#tune-profile')?.addEventListener('change', () => {

@@ -41,6 +41,7 @@ class ImageProfile:
     mask_blur_sigma: float = 1.2
     engine_mode: str = "auto"  # "auto" | "vtracer" | "centerline" | "segmented"
     use_shared_boundaries: bool = True
+    fit_gradients: bool = True
 
 
 PROFILE_NAMES = ("logo", "line_art", "illustration", "artwork")

@@ -24,6 +24,7 @@
         <button type="button" data-mode="vector">Vector</button>
         <button type="button" data-mode="outlines">Outlines</button>
       </div>
+      <button type="button" id="erase-bg-btn" class="btn" disabled title="Remove background in one click">Erase BG</button>
       <button type="button" id="undo-btn" class="btn" disabled>Undo</button>
       <button type="button" id="redo-btn" class="btn" disabled>Redo</button>
       <button type="button" id="export-btn" class="btn accent" disabled>Export SVG</button>
@@ -61,7 +62,7 @@
 
       <section class="panel-section grow">
         <div class="section-head">
-          <h2>Regions</h2>
+          <h2>Layers</h2>
           <span id="region-count" class="badge">0</span>
         </div>
         <div class="row-actions">
@@ -218,6 +219,7 @@
           </div>
 
           <label class="check-label"><input id="tune-fit-primitives" type="checkbox" checked /> Fit circles / ellipses / rects</label>
+          <label class="check-label"><input id="tune-fit-gradients" type="checkbox" checked /> Fit smooth linear gradients</label>
           <label class="check-label"><input id="tune-auto-apply" type="checkbox" checked /> Auto re-vectorize on change</label>
 
           <button type="button" id="tune-apply-btn" class="btn primary full">Re-vectorize SVG</button>

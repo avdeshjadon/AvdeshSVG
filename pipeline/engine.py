@@ -169,7 +169,7 @@ class VectorizePipeline:
             if item["type"] == "path":
                 pending_paths.append(item["xml"])
                 now = time.perf_counter()
-                if len(pending_paths) >= 25 or (now - last_flush) >= 0.03:
+                if len(pending_paths) >= 4 or (now - last_flush) >= 0.025:
                     streamed_xmls.extend(pending_paths)
                     yield {
                         "type": "paths",
