@@ -105,10 +105,6 @@ def preprocess_with_vision_ai(
         if alpha is not None:
             alpha = alpha.resize((target_w, target_h), resample=resample_mode)
 
-    if is_low_res:
-        # Clean wavy JPEG mosquito ringing on upscaled low-res images without touching high-res PNGs
-        rgb = rgb.filter(ImageFilter.MedianFilter(size=3))
-
     img_np = np.array(rgb, dtype=np.uint8, copy=True)
     device = _select_compute_device()
     tensor = torch.from_numpy(img_np).permute(2, 0, 1).unsqueeze(0).float().to(device) / 255.0

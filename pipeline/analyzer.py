@@ -46,11 +46,7 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
     quant = (arr // 24).reshape(-1, 3)
     unique_bins = int(np.unique(quant, axis=0).shape[0])
 
-    if max_dim < 450:
-        upscale_factor = 4
-    elif max_dim < 700:
-        upscale_factor = 3
-    elif max_dim < 1000:
+    if max_dim < 900:
         upscale_factor = 2
     else:
         upscale_factor = 1
@@ -65,13 +61,13 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
             upscale_factor=upscale_factor,
             bilateral_passes=2 if is_low_res else 1,
             sigma_color=0.06 if is_low_res else 0.035,
-            filter_speckle=28 if is_low_res else 10,
+            filter_speckle=14 if is_low_res else 10,
             color_precision=5 if is_low_res else 6,
             layer_difference=28 if is_low_res else 22,
             corner_threshold=45,
-            length_threshold=3.0,
+            length_threshold=4.5,
             splice_threshold=45,
-            simplify=None,
+            simplify=0.4,
             max_colors=16 if is_low_res else 24,
         )
 
@@ -83,13 +79,13 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
             upscale_factor=upscale_factor,
             bilateral_passes=2 if is_low_res else 1,
             sigma_color=0.06 if is_low_res else 0.035,
-            filter_speckle=24 if is_low_res else 8,
+            filter_speckle=12 if is_low_res else 8,
             color_precision=5 if is_low_res else 6,
             layer_difference=28 if is_low_res else 20,
             corner_threshold=45,
-            length_threshold=3.0,
+            length_threshold=4.5,
             splice_threshold=45,
-            simplify=None,
+            simplify=0.4,
             max_colors=20 if is_low_res else 32,
         )
 
