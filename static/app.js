@@ -267,14 +267,29 @@
     } else {
       const total = regions.length;
       const ordered = regions.slice().reverse();
+      const docW = state.doc.width || 100;
+      const docH = state.doc.height || 100;
       els.regionList.innerHTML = ordered.map((r, i) => {
         const isGrad = String(r.fill || '').toLowerCase().startsWith('url(');
-        const swatchBg = isGrad ? 'linear-gradient(135deg,#6d4bd8,#f8df88)' : esc(r.fill || '#000');
+        const bb = Array.isArray(r.bbox) && r.bbox.length === 4 ? r.bbox : [0, 0, docW, docH];
+        const pad = Math.max(2, Math.max(bb[2] - bb[0], bb[3] - bb[1]) * 0.12);
+        const vx = (bb[0] - pad).toFixed(1);
+        const vy = (bb[1] - pad).toFixed(1);
+        const vw = Math.max(4, bb[2] - bb[0] + pad * 2).toFixed(1);
+        const vh = Math.max(4, bb[3] - bb[1] + pad * 2).toFixed(1);
+        const thumbFill = isGrad ? '#6d4bd8' : esc(r.fill || '#000');
+        const fillRule = r.fill_rule ? ` fill-rule="${esc(r.fill_rule)}"` : '';
         return `
         <div class="region-row ${state.selection.has(r.id) ? 'selected' : ''}" data-rid="${esc(r.id)}">
-          <span class="swatch" style="background:${swatchBg}"></span>
-          <span class="rid">Layer ${total - i} (${esc(r.id)})</span>
-          <span class="rmeta">${fmtSize(r.area)} px²${r.holes ? ` · ${r.holes}h` : ''}${r.primitive ? ' · prim' : ''}${isGrad ? ' · grad' : ''}</span>
+          <div class="layer-thumb">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="${vx} ${vy} ${vw} ${vh}">
+              <path d="${esc(r.d || '')}" fill="${thumbFill}"${fillRule}/>
+            </svg>
+          </div>
+          <div class="layer-meta">
+            <span class="rid">Layer ${total - i}</span>
+            <span class="rmeta">${fmtSize(r.area)} px²${r.holes ? ` · ${r.holes}h` : ''}${r.primitive ? ' · prim' : ''}${isGrad ? ' · grad' : ''}</span>
+          </div>
         </div>`;
       }).join('');
       $$('.region-row', els.regionList).forEach(row => {
@@ -512,39 +527,77 @@
     svg.replaceChildren(frag);
   }
 
+  function appendStreamPaths(items) {
+    const svg = $('#live-preview-svg');
+    if (!svg || !Array.isArray(items) || !items.length) return;
+    const chunkDoc = new DOMParser().parseFromString(
+      `<svg xmlns="http://www.w3.org/2000/svg">${items.join('')}</svg>`,
+      'image/svg+xml'
+    );
+    const root = chunkDoc.documentElement;
+    if (root && root.tagName.toLowerCase() === 'svg') {
+      const frag = document.createDocumentFragment();
+      for (const node of Array.from(root.children)) {
+        frag.appendChild(document.importNode(node, true));
+      }
+      svg.appendChild(frag);
+    }
+  }
+
+  let streamPathQueue = [];
+  let streamRafId = 0;
+
+  function flushStreamQueue(allAtOnce = false) {
+    if (!streamPathQueue.length) return;
+    const batch = allAtOnce ? streamPathQueue.splice(0, streamPathQueue.length) : streamPathQueue.splice(0, 3);
+    const merged = [];
+    let lastCount = 0;
+    for (const b of batch) {
+      merged.push(...b.items);
+      lastCount = b.count || lastCount;
+    }
+    appendStreamPaths(merged);
+    if (lastCount) {
+      updateProgress(null, `${lastCount} paths`, Math.min(0.92, 0.16 + lastCount * 0.002));
+    }
+    if (streamPathQueue.length && !allAtOnce) {
+      streamRafId = requestAnimationFrame(() => flushStreamQueue(false));
+    } else {
+      streamRafId = 0;
+    }
+  }
+
   function handleStreamEvent(ev) {
     if (ev.type === 'status') {
       updateProgress(ev.message || ev.stage || 'Working…', null, null);
     } else if (ev.type === 'init') {
+      streamPathQueue = [];
+      if (streamRafId) { cancelAnimationFrame(streamRafId); streamRafId = 0; }
       updateProgress('Tracing vector paths live…', '0 paths', 0.08);
       els.streamPreview.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${ev.width} ${ev.height}" width="${ev.width}" height="${ev.height}" id="live-preview-svg"></svg>`;
     } else if (ev.type === 'progress') {
       const f = 0.1 + (ev.fraction || 0) * 0.7;
       updateProgress('Tracing vector paths live…', null, f);
     } else if (ev.type === 'paths') {
-      const svg = $('#live-preview-svg');
-      if (svg && Array.isArray(ev.items) && ev.items.length) {
-        const chunkDoc = new DOMParser().parseFromString(
-          `<svg xmlns="http://www.w3.org/2000/svg">${ev.items.join('')}</svg>`,
-          'image/svg+xml'
-        );
-        const root = chunkDoc.documentElement;
-        if (root && root.tagName.toLowerCase() === 'svg') {
-          const frag = document.createDocumentFragment();
-          for (const node of Array.from(root.children)) {
-            frag.appendChild(document.importNode(node, true));
-          }
-          svg.appendChild(frag);
+      if (Array.isArray(ev.items) && ev.items.length) {
+        streamPathQueue.push({ items: ev.items, count: ev.count || 0 });
+        if (!streamRafId) {
+          streamRafId = requestAnimationFrame(() => flushStreamQueue(false));
         }
       }
-      updateProgress(null, `${ev.count || 0} paths`, Math.min(0.92, 0.16 + (ev.count || 0) * 0.002));
     } else if (ev.type === 'reconcile') {
+      if (streamRafId) { cancelAnimationFrame(streamRafId); streamRafId = 0; }
+      streamPathQueue = [];
       reconcilePreviewSvg(ev.svg);
-      updateProgress('Reconciled vector geometry…', `${ev.path_count || 0} paths`, 0.95);
+      updateProgress('Refined vector geometry & gradients…', `${ev.path_count || 0} paths`, 0.95);
     } else if (ev.type === 'done') {
+      if (streamRafId) { cancelAnimationFrame(streamRafId); streamRafId = 0; }
+      streamPathQueue = [];
       if (ev.svg) reconcilePreviewSvg(ev.svg);
       updateProgress('Preparing editable document…', `${ev.path_count || 0} paths`, 0.98);
     } else if (ev.type === 'error') {
+      if (streamRafId) { cancelAnimationFrame(streamRafId); streamRafId = 0; }
+      streamPathQueue = [];
       throw new Error(ev.detail || 'Conversion failed.');
     }
   }
@@ -590,6 +643,7 @@
           handleStreamEvent(ev);
           if (ev.type === 'done') doneEvent = ev;
         }
+        await new Promise(r => requestAnimationFrame(r));
       }
       if (buffer.trim()) {
         const ev = JSON.parse(buffer);
@@ -1150,8 +1204,16 @@
     els.eraseBgBtn.disabled = true;
     try {
       const tol = Number($('#bg-tolerance')?.value || 28);
-      await mutate('/background/analyze', { tolerance: tol });
-      await mutate('/background/apply', {}, 'Background erased.');
+      const an = await mutate('/background/analyze', { tolerance: tol });
+      if (!an) return;
+      updateBackground(an.background || an.result);
+      const ap = await mutate('/background/apply', { simplify_tol: 0.8 });
+      if (ap) {
+        updateBackground(ap.background);
+        setBgEdit(false);
+        if (state.mode === 'compare') setMode('vector');
+        setStatus(`Background erased (${ap.result ? ap.result.removed : 0} removed).`);
+      }
     } finally {
       updateToolbar();
     }

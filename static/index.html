@@ -59,22 +59,6 @@
           </div>
         </div>
       </section>
-
-      <section class="panel-section grow">
-        <div class="section-head">
-          <h2>Layers</h2>
-          <span id="region-count" class="badge">0</span>
-        </div>
-        <div class="row-actions">
-          <button type="button" id="select-all-btn" class="btn small ghost">Select all</button>
-          <button type="button" id="clear-selection-btn" class="btn small ghost">Clear</button>
-          <button type="button" id="merge-regions-btn" class="btn small">Merge</button>
-          <button type="button" id="delete-regions-btn" class="btn small danger">Delete</button>
-        </div>
-        <div id="region-list" class="region-list">
-          <p class="empty-note">No regions yet.</p>
-        </div>
-      </section>
     </aside>
 
     <section class="workspace">
@@ -119,9 +103,10 @@
     <aside class="panel right-panel">
       <nav class="tabs" id="panel-tabs">
         <button type="button" data-tab="regions" class="active">Region</button>
+        <button type="button" data-tab="layers">Layers</button>
         <button type="button" data-tab="tune">Tune</button>
         <button type="button" data-tab="corners">Corners</button>
-        <button type="button" data-tab="background">Background</button>
+        <button type="button" data-tab="background">BG</button>
         <button type="button" data-tab="tools">Tools</button>
       </nav>
 
@@ -155,6 +140,22 @@
             <button type="button" id="mirror-h-btn" class="btn small">Mirror H</button>
             <button type="button" id="mirror-v-btn" class="btn small">Mirror V</button>
           </div>
+        </div>
+      </section>
+
+      <section class="tab-panel" data-panel="layers">
+        <div class="section-head">
+          <h2>Layers</h2>
+          <span id="region-count" class="badge">0</span>
+        </div>
+        <div class="row-actions">
+          <button type="button" id="select-all-btn" class="btn small ghost">Select all</button>
+          <button type="button" id="clear-selection-btn" class="btn small ghost">Clear</button>
+          <button type="button" id="merge-regions-btn" class="btn small">Merge</button>
+          <button type="button" id="delete-regions-btn" class="btn small danger">Delete</button>
+        </div>
+        <div id="region-list" class="region-list">
+          <p class="empty-note">No layers yet.</p>
         </div>
       </section>
 

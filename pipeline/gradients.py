@@ -68,7 +68,7 @@ def _fit_linear_gradient(
 
     mean_col = colors.mean(axis=0)
     rmse_flat = float(np.sqrt(np.mean((colors - mean_col) ** 2)))
-    if rmse_flat < 6.5:
+    if rmse_flat < 3.5:
         return None
 
     center = pts.mean(axis=0)
@@ -79,7 +79,7 @@ def _fit_linear_gradient(
     rmse_lin = float(np.sqrt(np.mean((colors - pred) ** 2)))
 
     # Must explain the color variation substantially better than flat fill
-    if rmse_lin > 0.72 * rmse_flat or rmse_lin > 18.0:
+    if rmse_lin > 0.78 * rmse_flat or rmse_lin > 20.0:
         return None
 
     # Dominant gradient axis in (x, y) space
@@ -108,7 +108,7 @@ def _fit_linear_gradient(
 
     c0 = np.clip((p0 - center)[0] * coeff[0] + (p0 - center)[1] * coeff[1] + coeff[2], 0, 255)
     c1 = np.clip((p1 - center)[0] * coeff[0] + (p1 - center)[1] * coeff[1] + coeff[2], 0, 255)
-    if float(np.linalg.norm(c1 - c0)) < 18.0:
+    if float(np.linalg.norm(c1 - c0)) < 12.0:
         return None
 
     stops = [

@@ -104,8 +104,14 @@ class VectorizePipeline:
         result_box: dict[str, Any] = {}
         err_box: list[BaseException] = []
         path_count_box = [0]
+        last_prog = [0.0, -1.0]
 
         def _on_progress(phase: str, fraction: float) -> None:
+            now_p = time.perf_counter()
+            if fraction < 0.99 and abs(fraction - last_prog[1]) < 0.03 and (now_p - last_prog[0]) < 0.06:
+                return
+            last_prog[0] = now_p
+            last_prog[1] = fraction
             evt_queue.put({
                 "type": "progress",
                 "phase": phase,
