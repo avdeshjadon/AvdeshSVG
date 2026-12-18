@@ -91,7 +91,9 @@ def _try_convert_primitive(
             rot = ell["rotation"]
             if rx >= 4.0 and ry >= 4.0:
                 ell_area = math.pi * rx * ry
-                if abs(area - ell_area) / max(ell_area, 1e-6) < 0.04:
+                area_tol = 0.05 if min(rx, ry) >= 10.0 else 0.04
+                err_tol = 0.075 if min(rx, ry) >= 10.0 else 0.055
+                if abs(area - ell_area) / max(ell_area, 1e-6) < area_tol:
                     ca, sa = math.cos(-rot), math.sin(-rot)
                     max_norm_err = 0.0
                     for px, py in pts:
@@ -102,7 +104,7 @@ def _try_convert_primitive(
                         err = abs(rad - 1.0)
                         if err > max_norm_err:
                             max_norm_err = err
-                    if max_norm_err < 0.055:
+                    if max_norm_err < err_tol:
                         deg = math.degrees(rot)
                         if abs(deg) < 0.15 or abs(rx - ry) / max(rx, ry) < 0.02:
                             return f'<ellipse cx="{cx:.2f}" cy="{cy:.2f}" rx="{rx:.2f}" ry="{ry:.2f}" fill="{fill}"/>'
@@ -355,7 +357,7 @@ def _fair_ring_preserve_corners(
 
     pts = list(ring)
     for _ in range(passes):
-        for weight in (0.45, -0.47):
+        for weight in (0.50, -0.52):
             nxt = list(pts)
             for i in range(n):
                 if pinned[i]:
@@ -373,20 +375,25 @@ def _fair_ring_preserve_corners(
 def _refine_subpaths_adaptive(
     item: _PathItem,
     curve_tol: float,
+    canvas_max_dim: int = 1024,
 ) -> tuple[Subpath, ...] | None:
     """Apply corner-preserving Taubin fairing + Schneider cubic Bezier fitting."""
     if curve_tol <= 0.0 or item.has_transform:
         return None
 
+    scale_boost = max(1.0, min(1.8, canvas_max_dim / 900.0))
     thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
-    if item.area < 250.0 or thickness < 3.0:
+    if item.area < 200.0:
         local_tol = curve_tol * 0.45
         fair_passes = 1 if item.area >= 40.0 else 0
+    elif thickness < 3.0:
+        local_tol = curve_tol * 0.65 * scale_boost
+        fair_passes = 3
     else:
-        local_tol = curve_tol * 0.70
-        fair_passes = 2
+        local_tol = curve_tol * 0.90 * scale_boost
+        fair_passes = 4
 
-    margin = max(2.0, 4.0 * local_tol)
+    margin = max(2.5, 4.0 * local_tol)
     new_subpaths: list[Subpath] = []
     changed = False
     for sp, ring in zip(item.subpaths, item.rings):
@@ -395,9 +402,9 @@ def _refine_subpaths_adaptive(
             new_subpaths.append(sp)
             continue
         ring_box = _ring_bbox(ring)
-        faired = _fair_ring_preserve_corners(ring, corner_angle=38.0, passes=fair_passes)
+        faired = _fair_ring_preserve_corners(ring, corner_angle=36.0, passes=fair_passes)
         fitted = fit_ring_subpath(faired, tol=local_tol, corner_angle=35.0)
-        if fitted and len(fitted) <= int(len(sp) * 0.90) and _subpath_within_bbox(fitted, ring_box, margin):
+        if fitted and len(fitted) <= int(len(sp) * 0.92) and _subpath_within_bbox(fitted, ring_box, margin):
             new_subpaths.append(fitted)
             changed = True
         else:
@@ -489,7 +496,7 @@ def polish_svg(
                 elements.append(prim)
                 continue
 
-        refined_sp = _refine_subpaths_adaptive(it, curve_tol)
+        refined_sp = _refine_subpaths_adaptive(it, curve_tol, canvas_max_dim=max(width, height))
         if refined_sp is not None:
             new_d = serialize_path(refined_sp)
             elements.append(f'<path d="{new_d}" fill="{fill}"{it.extra_attrs}/>')

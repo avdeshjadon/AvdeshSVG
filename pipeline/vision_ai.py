@@ -59,7 +59,7 @@ def _edge_gated_bilateral(
     coords = torch.arange(-radius, radius + 1, dtype=torch.float32, device=tensor.device)
     yy, xx = torch.meshgrid(coords, coords, indexing="ij")
     spatial_w = torch.exp(-(xx**2 + yy**2) / (2.0 * sigma_space**2)).reshape(1, 1, -1, 1, 1)
-    inv_2sigma2 = 1.0 / (2.0 * min(sigma_color, 0.045) ** 2)
+    inv_2sigma2 = 1.0 / (2.0 * min(sigma_color, 0.06) ** 2)
 
     for _ in range(passes):
         h, w = tensor.shape[2], tensor.shape[3]
