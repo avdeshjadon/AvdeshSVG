@@ -12,12 +12,13 @@ import math
 from typing import Any
 
 import numpy as np
+from scipy.spatial import cKDTree
 
 from editor.curves import fit_ring_subpath
 from editor.svgpath import Subpath
 
 # Tunables for contour refinement
-SHRINK_COMP = 0.25  # 0 = plain Gaussian (max smoothing, slight shrink), 1 = full shrink cancel
+SHRINK_COMP = 0.42  # Taubin-style shrink-compensation factor (0 = plain Gaussian, ~0.42 = volume-preserving)
 CORNER_ANGLE_DEG = 62.0  # minimum turning angle to count as a REAL corner
 FITTER_CORNER_ANGLE_DEG = 85.0  # corner angle handed to the Schneider fitter
 
@@ -26,20 +27,17 @@ def ring_area_and_perim(pts: list[tuple[float, float]]) -> tuple[float, float]:
     n = len(pts)
     if n < 3:
         return 0.0, 0.0
-    area2 = 0.0
-    perim = 0.0
-    for i in range(n):
-        x1, y1 = pts[i]
-        x2, y2 = pts[(i + 1) % n]
-        area2 += x1 * y2 - x2 * y1
-        perim += math.hypot(x2 - x1, y2 - y1)
-    return abs(area2) * 0.5, perim
+    a = np.asarray(pts, dtype=np.float64)
+    nxt = np.roll(a, -1, axis=0)
+    area2 = float(np.abs(np.sum(a[:, 0] * nxt[:, 1] - nxt[:, 0] * a[:, 1])))
+    diff = nxt - a
+    perim = float(np.hypot(diff[:, 0], diff[:, 1]).sum())
+    return area2 * 0.5, perim
 
 
 def ring_bbox(pts: list[tuple[float, float]]) -> tuple[float, float, float, float]:
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    return min(xs), min(ys), max(xs), max(ys)
+    a = np.asarray(pts, dtype=np.float64)
+    return float(a[:, 0].min()), float(a[:, 1].min()), float(a[:, 0].max()), float(a[:, 1].max())
 
 
 def subpath_within_bbox(
@@ -86,7 +84,7 @@ def macro_corner_indices(
     corner_angle: float = CORNER_ANGLE_DEG,
     min_arm: float = 6.0,
 ) -> list[int]:
-    """Detect real geometric corners that persist across both base and 2x arm scales."""
+    """Multi-scale confidence-based corner detection preserving nearby corners."""
     n = len(ring)
     if n < 6:
         return []
@@ -101,8 +99,8 @@ def macro_corner_indices(
     t_tight = _turn_angles(ext, cum, n, max(2.0, 0.40 * min_arm))
     t1 = _turn_angles(ext, cum, n, min_arm)
     t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 8.0 * min_arm else t1
-    # A true sharp corner concentrates its turn at the vertex (high t_tight vs t1),
-    # whereas a smooth rounded cap spreads its turn linearly across the arc.
+    # Multi-scale confidence: true corners concentrate their turn at the vertex,
+    # whereas smooth rounded caps spread their turn linearly across the arc.
     cand = np.where(
         (t_tight >= 0.76 * corner_angle)
         & (t_tight >= 0.58 * t1)
@@ -112,20 +110,205 @@ def macro_corner_indices(
     if cand.size == 0:
         return []
 
+    sharpness = np.minimum(1.5, t_tight[cand] / np.maximum(t1[cand], 1e-6))
+    confidence = (0.45 * t_tight[cand] + 0.35 * t1[cand] + 0.20 * t2[cand]) * sharpness
     pos = cum[n : 2 * n]
-    order = cand[np.argsort(-t1[cand])]
+    order = cand[np.argsort(-confidence)]
+    # Compact NMS radius preserves legitimate nearby corners (bevels/chamfers)
+    nms_arm = max(2.5, 0.55 * min_arm)
     chosen: list[int] = []
     for i in order:
         ok = True
         for c in chosen:
             d = abs(pos[i] - pos[c])
             d = min(d, total - d)
-            if d < min_arm:
+            if d < nms_arm:
                 ok = False
                 break
         if ok:
             chosen.append(int(i))
     return sorted(chosen)
+
+
+def compute_gradient_map(source_rgb: np.ndarray) -> np.ndarray:
+    """Compute central-difference RGB gradient magnitude (H, W) float32 once per image."""
+    img = source_rgb.astype(np.float32)
+    gx = np.zeros_like(img)
+    gy = np.zeros_like(img)
+    gx[:, 1:-1, :] = 0.5 * (img[:, 2:, :] - img[:, :-2, :])
+    gy[1:-1, :, :] = 0.5 * (img[2:, :, :] - img[:-2, :, :])
+    return np.sqrt((gx * gx).sum(axis=2) + (gy * gy).sum(axis=2))
+
+
+def _bilinear_sample(grid: np.ndarray, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    """Vectorized bilinear interpolation on a 2D float32 grid."""
+    h, w = grid.shape
+    x = np.clip(xs, 0.0, w - 1.001)
+    y = np.clip(ys, 0.0, h - 1.001)
+    x0 = np.floor(x).astype(np.int32)
+    y0 = np.floor(y).astype(np.int32)
+    dx = x - x0
+    dy = y - y0
+    v00 = grid[y0, x0]
+    v10 = grid[y0, x0 + 1]
+    v01 = grid[y0 + 1, x0]
+    v11 = grid[y0 + 1, x0 + 1]
+    return (
+        v00 * (1.0 - dx) * (1.0 - dy)
+        + v10 * dx * (1.0 - dy)
+        + v01 * (1.0 - dx) * dy
+        + v11 * dx * dy
+    )
+
+
+def subpixel_refine_ring(
+    ring: list[tuple[float, float]],
+    grad_mag: np.ndarray,
+    max_shift: float = 1.2,
+) -> list[tuple[float, float]]:
+    """Snap contour vertices to sub-pixel image gradient peaks along local normals."""
+    n = len(ring)
+    if n < 6:
+        return ring
+    pts = np.asarray(ring, dtype=np.float64)
+    p_prev = np.roll(pts, 1, axis=0)
+    p_next = np.roll(pts, -1, axis=0)
+    tang = p_next - p_prev
+    t_len = np.hypot(tang[:, 0], tang[:, 1])
+    valid_t = t_len > 1e-6
+    normals = np.zeros_like(pts)
+    normals[valid_t, 0] = -tang[valid_t, 1] / t_len[valid_t]
+    normals[valid_t, 1] = tang[valid_t, 0] / t_len[valid_t]
+
+    offsets = np.array([-max_shift, -0.5 * max_shift, 0.0, 0.5 * max_shift, max_shift])
+    # Sample shape (n, 5)
+    sx = pts[:, 0:1] + normals[:, 0:1] * offsets[None, :]
+    sy = pts[:, 1:2] + normals[:, 1:2] * offsets[None, :]
+    vals = _bilinear_sample(grad_mag, sx.ravel(), sy.ravel()).reshape(n, 5)
+
+    best_k = np.argmax(vals, axis=1)
+    max_v = vals[np.arange(n), best_k]
+    min_v = vals.min(axis=1)
+    strong = valid_t & (max_v > 10.0) & (max_v > 1.08 * min_v)
+
+    shifts = offsets[best_k].copy()
+    # Parabolic sub-sample peak refinement for interior maxima (k in 1, 2, 3)
+    interior = strong & (best_k >= 1) & (best_k <= 3)
+    idx_i = np.where(interior)[0]
+    if idx_i.size > 0:
+        ki = best_k[idx_i]
+        v_l = vals[idx_i, ki - 1]
+        v_c = vals[idx_i, ki]
+        v_r = vals[idx_i, ki + 1]
+        denom = 2.0 * (v_l - 2.0 * v_c + v_r)
+        ok_p = np.abs(denom) > 1e-6
+        delta_k = np.zeros_like(denom)
+        delta_k[ok_p] = np.clip((v_l[ok_p] - v_r[ok_p]) / denom[ok_p], -0.5, 0.5)
+        step_t = 0.5 * max_shift
+        shifts[idx_i] = np.clip(offsets[ki] + delta_k * step_t, -max_shift, max_shift)
+
+    refined = pts.copy()
+    refined[strong] += normals[strong] * shifts[strong, None]
+    return [(float(x), float(y)) for x, y in refined]
+
+
+def _orthogonal_line_error(pts: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """Fit orthogonal least-squares line to pts (m, 2). Returns (max_perp_err, mean, unit_dir)."""
+    mean = pts.mean(axis=0)
+    centered = pts - mean
+    cov = centered.T @ centered
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    # Largest eigenvector is line direction; smallest is normal
+    u_dir = eigvecs[:, 1]
+    u_norm = eigvecs[:, 0]
+    if np.dot(u_dir, pts[-1] - pts[0]) < 0.0:
+        u_dir = -u_dir
+    err = float(np.abs(centered @ u_norm).max())
+    return err, mean, u_dir
+
+
+def lock_straight_runs(
+    ring: list[tuple[float, float]],
+    corners: list[int],
+    line_tol: float = 0.6,
+    min_len: float = 10.0,
+) -> tuple[list[tuple[float, float]], list[int]]:
+    """Snap maximal straight runs onto exact orthogonal-regression lines and pin their endpoints.
+
+    Preserves all existing `corners`, and adds transition vertices where a locked
+    straight line meets a curve so Bezier fitting has zero straight-line wave.
+    """
+    n = len(ring)
+    if n < 6:
+        return ring, corners
+
+    pts = np.asarray(ring, dtype=np.float64)
+    corner_set = set(int(c) % n for c in corners)
+    locked = pts.copy()
+
+    # Build contiguous runs between corners (or whole ring if no corners)
+    if corner_set:
+        sorted_c = sorted(corner_set)
+        runs: list[list[int]] = []
+        for ci in range(len(sorted_c)):
+            c0 = sorted_c[ci]
+            c1 = sorted_c[(ci + 1) % len(sorted_c)]
+            if c1 > c0:
+                runs.append(list(range(c0, c1 + 1)))
+            else:
+                runs.append(list(range(c0, n)) + list(range(0, c1 + 1)))
+    else:
+        runs = [list(range(n)) + [0]]
+
+    for idxs in runs:
+        m = len(idxs)
+        if m < 5:
+            continue
+        i = 0
+        while i <= m - 5:
+            # Greedily extend straight run as far as orthogonal error <= line_tol
+            best_j = -1
+            for j in range(i + 4, m):
+                sub = pts[idxs[i : j + 1]]
+                chord = float(np.hypot(sub[-1, 0] - sub[0, 0], sub[-1, 1] - sub[0, 1]))
+                if chord < min_len:
+                    continue
+                err, mean, u_dir = _orthogonal_line_error(sub)
+                if err <= line_tol:
+                    best_j = j
+                elif best_j != -1:
+                    break
+            if best_j != -1:
+                sub_idxs = idxs[i : best_j + 1]
+                sub = pts[sub_idxs]
+                err, mean, u_dir = _orthogonal_line_error(sub)
+                # Guard against chopping smooth curves into chords: a curved arc bows
+                # monotonically to one side of its endpoints even when err <= line_tol.
+                u_norm = np.array([-u_dir[1], u_dir[0]])
+                signed = (sub - mean) @ u_norm
+                end_mean = 0.5 * (signed[0] + signed[-1])
+                mid_dev = float(signed[len(signed) // 2] - end_mean)
+                is_curved_bow = abs(mid_dev) > 0.18 and (
+                    (signed[1:-1] - end_mean).min() > -0.08 or (signed[1:-1] - end_mean).max() < 0.08
+                )
+                if is_curved_bow and err > 0.15:
+                    i += 1
+                    continue
+                # Project interior points onto the exact fitted line; keep endpoints pinned if corners
+                proj_t = (sub - mean) @ u_dir
+                proj = mean + proj_t[:, None] * u_dir[None, :]
+                for k_pos, r_idx in enumerate(sub_idxs):
+                    if k_pos == 0 or k_pos == len(sub_idxs) - 1:
+                        if r_idx not in corner_set:
+                            locked[r_idx] = proj[k_pos]
+                            corner_set.add(r_idx)
+                    else:
+                        locked[r_idx] = proj[k_pos]
+                i = best_j
+            else:
+                i += 1
+
+    return [(float(x), float(y)) for x, y in locked], sorted(corner_set)
 
 
 def resample_closed(ring: Any, step: float) -> np.ndarray:
@@ -166,7 +349,7 @@ def _gauss_pass(v: np.ndarray, k: np.ndarray, r: int, closed: bool) -> np.ndarra
 
 
 def _smooth_polyline(pts: np.ndarray, sigma: float, step: float, closed: bool) -> np.ndarray:
-    """Shrink-compensated Gaussian smoothing on an arc-length uniform polyline."""
+    """Adaptive shape-preserving Taubin-compensated Gaussian smoothing."""
     if sigma < 0.3 or len(pts) < 4:
         return pts
     r = int(math.ceil(3.0 * sigma / step))
@@ -180,6 +363,14 @@ def _smooth_polyline(pts: np.ndarray, sigma: float, step: float, closed: bool) -
         s1 = _gauss_pass(v, k, r, closed)
         s2 = _gauss_pass(s1, k, r, closed)
         out[:, ax] = s1 + SHRINK_COMP * (s1 - s2)
+    # Per-vertex displacement clamp preserves thin features and prevents shrinkage
+    max_disp = max(0.8 * step, min(2.0 * step, 0.55 * sigma))
+    delta = out - pts
+    dist = np.hypot(delta[:, 0], delta[:, 1])
+    over = dist > max_disp
+    if np.any(over):
+        scale_f = (max_disp / dist[over])[:, None]
+        out[over] = pts[over] + delta[over] * scale_f
     if not closed:
         out[0] = pts[0]
         out[-1] = pts[-1]
@@ -216,13 +407,96 @@ def smooth_ring(
 
 
 def max_deviation(pts: list[tuple[float, float]], dense: np.ndarray) -> float:
-    a = np.asarray(pts, dtype=float)
-    worst = 0.0
-    for s in range(0, len(a), 256):
-        chunk = a[s : s + 256]
-        d2 = ((chunk[:, None, :] - dense[None, :, :]) ** 2).sum(axis=2).min(axis=1)
-        worst = max(worst, float(d2.max()))
-    return math.sqrt(worst)
+    """Vectorized bidirectional geometric (Hausdorff) deviation via cKDTree."""
+    a = np.asarray(pts, dtype=np.float64)
+    if len(a) == 0 or len(dense) == 0:
+        return 0.0
+    d_fwd = float(cKDTree(dense).query(a)[0].max())
+    d_bwd = float(cKDTree(a).query(dense)[0].max())
+    return max(d_fwd, d_bwd)
+
+
+def _subpath_sample_points(subpath: Subpath, cubic_steps: int = 4) -> np.ndarray:
+    """Flatten a closed subpath into a dense polyline for intersection checking."""
+    pts: list[tuple[float, float]] = []
+    cur_x, cur_y = 0.0, 0.0
+    start_x, start_y = 0.0, 0.0
+    for seg in subpath:
+        cmd = seg[0]
+        if cmd == "M":
+            cur_x, cur_y = float(seg[1]), float(seg[2])
+            start_x, start_y = cur_x, cur_y
+            pts.append((cur_x, cur_y))
+        elif cmd == "L":
+            cur_x, cur_y = float(seg[1]), float(seg[2])
+            pts.append((cur_x, cur_y))
+        elif cmd == "C":
+            x1, y1, x2, y2, x3, y3 = (float(v) for v in seg[1:])
+            for s in range(1, cubic_steps + 1):
+                t = s / cubic_steps
+                mt = 1.0 - t
+                px = mt * mt * mt * cur_x + 3 * mt * mt * t * x1 + 3 * mt * t * t * x2 + t * t * t * x3
+                py = mt * mt * mt * cur_y + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t * t * t * y3
+                pts.append((px, py))
+            cur_x, cur_y = x3, y3
+        elif cmd == "Z":
+            if pts and (abs(cur_x - start_x) > 1e-6 or abs(cur_y - start_y) > 1e-6):
+                pts.append((start_x, start_y))
+    return np.asarray(pts, dtype=np.float64)
+
+
+def subpath_has_self_intersection(subpath: Subpath, max_segments: int = 800) -> bool:
+    """Vectorized bounding-box-filtered self-intersection check on a closed subpath."""
+    arr = _subpath_sample_points(subpath)
+    if len(arr) < 4:
+        return False
+    # Remove duplicate consecutive points
+    keep = np.ones(len(arr), dtype=bool)
+    keep[1:] = np.hypot(np.diff(arr[:, 0]), np.diff(arr[:, 1])) > 1e-6
+    arr = arr[keep]
+    m = len(arr) - 1
+    if m < 4 or m > max_segments:
+        return False
+
+    p = arr[:-1]
+    q = arr[1:]
+    min_x = np.minimum(p[:, 0], q[:, 0])
+    max_x = np.maximum(p[:, 0], q[:, 0])
+    min_y = np.minimum(p[:, 1], q[:, 1])
+    max_y = np.maximum(p[:, 1], q[:, 1])
+
+    for i in range(m - 2):
+        hi = m - 1 if i == 0 else m
+        j = np.arange(i + 2, hi)
+        if j.size == 0:
+            continue
+        overlap = (
+            (max_x[i] >= min_x[j])
+            & (min_x[i] <= max_x[j])
+            & (max_y[i] >= min_y[j])
+            & (min_y[i] <= max_y[j])
+        )
+        cand = j[overlap]
+        if cand.size == 0:
+            continue
+        ax, ay = p[i, 0], p[i, 1]
+        bx, by = q[i, 0], q[i, 1]
+        abx, aby = bx - ax, by - ay
+        cx, cy = p[cand, 0], p[cand, 1]
+        dx, dy = q[cand, 0], q[cand, 1]
+        cdx, cdy = dx - cx, dy - cy
+        denom = abx * cdy - aby * cdx
+        valid = np.abs(denom) > 1e-9
+        if not np.any(valid):
+            continue
+        denom_v = denom[valid]
+        acx = cx[valid] - ax
+        acy = cy[valid] - ay
+        t = (acx * cdy[valid] - acy * cdx[valid]) / denom_v
+        u = (acx * aby - acy * abx) / denom_v
+        if np.any((t > 1e-4) & (t < 1.0 - 1e-4) & (u > 1e-4) & (u < 1.0 - 1e-4)):
+            return True
+    return False
 
 
 def polyline_subpath(pts: list[tuple[float, float]]) -> Subpath:
@@ -329,11 +603,16 @@ def refine_subpaths_adaptive(
                 break_indices=smoothed_corners,
                 corner_angle=FITTER_CORNER_ANGLE_DEG,
             )
-            if cand_sp and subpath_within_bbox(cand_sp, ring_box, margin):
+            if (
+                cand_sp
+                and subpath_within_bbox(cand_sp, ring_box, margin)
+                and not subpath_has_self_intersection(cand_sp)
+            ):
                 fitted = collapse_straight_cubics(cand_sp, straight_tol=straight_tol)
                 break
         if fitted is None:
-            fitted = polyline_subpath(smoothed)
+            poly_sp = polyline_subpath(smoothed)
+            fitted = poly_sp if not subpath_has_self_intersection(poly_sp) else sp
 
         new_subpaths.append(fitted)
         changed = True

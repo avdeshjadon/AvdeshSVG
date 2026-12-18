@@ -111,12 +111,56 @@ def _max_error(
     return max_d, max(1, min(len(points) - 2, split))
 
 
+def _bezier_derivs(
+    p0: Point, p1: Point, p2: Point, p3: Point, t: float
+) -> tuple[Point, Point, Point]:
+    """Evaluate Q(t), Q'(t), and Q''(t) for a cubic Bezier."""
+    mt = 1.0 - t
+    q = _bezier_eval(p0, p1, p2, p3, t)
+    d1x = 3.0 * (mt * mt * (p1[0] - p0[0]) + 2.0 * mt * t * (p2[0] - p1[0]) + t * t * (p3[0] - p2[0]))
+    d1y = 3.0 * (mt * mt * (p1[1] - p0[1]) + 2.0 * mt * t * (p2[1] - p1[1]) + t * t * (p3[1] - p2[1]))
+    d2x = 6.0 * (mt * (p2[0] - 2.0 * p1[0] + p0[0]) + t * (p3[0] - 2.0 * p2[0] + p1[0]))
+    d2y = 6.0 * (mt * (p2[1] - 2.0 * p1[1] + p0[1]) + t * (p3[1] - 2.0 * p2[1] + p1[1]))
+    return q, (d1x, d1y), (d2x, d2y)
+
+
+def _reparameterize(
+    points: Sequence[Point],
+    u: Sequence[float],
+    bez: tuple[Point, Point, Point, Point],
+) -> list[float]:
+    """One Newton-Raphson pass to refine parameter values u_i against bez."""
+    p0, p1, p2, p3 = bez
+    out = list(u)
+    n = len(points)
+    for i in range(1, n - 1):
+        t = out[i]
+        q, q1, q2 = _bezier_derivs(p0, p1, p2, p3, t)
+        diff_x = q[0] - points[i][0]
+        diff_y = q[1] - points[i][1]
+        num = diff_x * q1[0] + diff_y * q1[1]
+        den = (q1[0] * q1[0] + q1[1] * q1[1]) + (diff_x * q2[0] + diff_y * q2[1])
+        if abs(den) > 1e-12:
+            t_new = t - num / den
+            if 0.0 <= t_new <= 1.0:
+                out[i] = t_new
+            else:
+                out[i] = max(0.0, min(1.0, t_new))
+    # Enforce monotonicity so parameter ordering never inverts
+    for i in range(1, n - 1):
+        if out[i] < out[i - 1]:
+            out[i] = out[i - 1]
+    out[-1] = 1.0
+    return out
+
+
 def _fit_cubic(
     points: Sequence[Point],
     t1: Point,
     t2: Point,
     tol: float,
     depth: int = 0,
+    max_depth: int = 18,
 ) -> list[tuple[Point, Point, Point, Point]]:
     n = len(points)
     if n < 2:
@@ -128,18 +172,36 @@ def _fit_cubic(
     u = _chord_params(points)
     bez = _generate_bezier(points, u, t1, t2)
     err, split = _max_error(points, u, bez)
-    if err <= tol or depth >= 12:
+    if err <= tol:
         return [bez]
+
+    # Newton-Raphson reparameterization when error is within iteration band
+    if err < max(tol * 4.5, tol + 1.0):
+        u_cur = u
+        for _ in range(4):
+            u_next = _reparameterize(points, u_cur, bez)
+            bez_next = _generate_bezier(points, u_next, t1, t2)
+            err_next, split_next = _max_error(points, u_next, bez_next)
+            if err_next < err:
+                bez, err, split, u_cur = bez_next, err_next, split_next, u_next
+            else:
+                break
+            if err <= tol:
+                return [bez]
+
+    if depth >= max_depth or n <= 3:
+        return [bez]
+
     # Ensure split is interior
     split = max(1, min(n - 2, split))
     center_tangent = _norm(_sub(points[split - 1], points[split + 1]))
-    left = _fit_cubic(points[: split + 1], t1, center_tangent, tol, depth + 1)
-    right = _fit_cubic(points[split:], _mul(center_tangent, -1.0), t2, tol, depth + 1)
+    left = _fit_cubic(points[: split + 1], t1, center_tangent, tol, depth + 1, max_depth)
+    right = _fit_cubic(points[split:], _mul(center_tangent, -1.0), t2, tol, depth + 1, max_depth)
     return left + right
 
 
 def _is_straight(points: Sequence[Point], tol: float) -> bool:
-    """Check if all points are within tol of the chord and monotonic."""
+    """Check collinearity (perpendicular dev <= tol) AND monotonic projection along chord."""
     if len(points) <= 2:
         return True
     p0, p1 = points[0], points[-1]
@@ -147,14 +209,19 @@ def _is_straight(points: Sequence[Point], tol: float) -> bool:
     length = math.hypot(dx, dy)
     if length < 1e-9:
         return False
-    max_dev = 0.0
-    for p in points[1:-1]:
-        dev = abs((p[0] - p0[0]) * dy - (p[1] - p0[1]) * dx) / length
-        if dev > max_dev:
-            max_dev = dev
+    ux, uy = dx / length, dy / length
+    prev_s = 0.0
+    eps = max(1e-4, tol * 0.1)
+    for p in points[1:]:
+        px, py = p[0] - p0[0], p[1] - p0[1]
+        dev = abs(px * uy - py * ux)
         if dev > tol:
             return False
-    return max_dev <= tol
+        s = px * ux + py * uy
+        if s < prev_s - eps or s < -eps or s > length + eps:
+            return False
+        prev_s = s
+    return True
 
 
 def _run_tangents(points: Sequence[Point]) -> tuple[Point, Point]:
@@ -244,26 +311,27 @@ def fit_ring_subpath(
             return _norm(_sub(p_next, p_prev))
         return _norm(_sub(rot[(idx + 1) % n], rot[(idx - 1) % n]))
 
-    segments: list[Segment] = [("M", rot[0][0], rot[0][1])]
+    # Pre-extract runs so we can check adjacent straight segments for G1 tangent matching
+    runs_list: list[tuple[int, int, list[Point], bool]] = []
     for bi in range(len(bset)):
         start = bset[bi]
         end = bset[bi + 1] if bi + 1 < len(bset) else n
-        # build run points inclusive endpoints; wrap for last
-        if end >= start:
+        if end == n:
+            run = rot[start:] + [rot[0]]
+        elif end >= start:
             run = rot[start : end + 1]
         else:
             run = rot[start:] + rot[: end + 1]
-        # If last run ends at n, endpoint index n maps to rot[0]
-        if end == n:
-            run = rot[start:] + [rot[0]]
         if len(run) < 2:
             continue
         run = _simplify_run(run, tol * 0.25)
-        if len(run) == 2:
-            p = run[-1]
-            segments.append(("L", p[0], p[1]))
-            continue
-        if _is_straight(run, tol * 0.72):
+        straight = len(run) == 2 or _is_straight(run, tol * 0.72)
+        runs_list.append((start, end, run, straight))
+
+    segments: list[Segment] = [("M", rot[0][0], rot[0][1])]
+    num_runs = len(runs_list)
+    for ri, (start, end, run, straight) in enumerate(runs_list):
+        if straight:
             p = run[-1]
             segments.append(("L", p[0], p[1]))
             continue
@@ -272,6 +340,17 @@ def fit_ring_subpath(
             t2 = _mul(_central_tangent(end % n), -1.0)
         else:
             t1, t2 = _run_tangents(run)
+            # G1 tangent matching when smoothly transitioning from/to an adjacent straight line
+            prev_run = runs_list[(ri - 1) % num_runs]
+            if prev_run[3]:
+                l_dir = _norm(_sub(prev_run[2][-1], prev_run[2][0]))
+                if _dot(l_dir, t1) > 0.82:  # within ~35 deg (smooth transition, not sharp corner)
+                    t1 = l_dir
+            next_run = runs_list[(ri + 1) % num_runs]
+            if next_run[3]:
+                l_dir_rev = _norm(_sub(next_run[2][0], next_run[2][-1]))
+                if _dot(l_dir_rev, t2) > 0.82:
+                    t2 = l_dir_rev
         cubics = _fit_cubic(run, t1, t2, tol)
         for _, c1, c2, p3 in cubics:
             segments.append(("C", c1[0], c1[1], c2[0], c2[1], p3[0], p3[1]))

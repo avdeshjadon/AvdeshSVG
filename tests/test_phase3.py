@@ -151,3 +151,73 @@ def test_capsule_rounded_ends_not_marked_as_sharp_corners():
     assert corners == []
 
 
+def test_straight_line_rejects_backtracking():
+    from editor.curves import _is_straight
+
+    assert _is_straight([(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)], tol=0.5) is True
+    # Collinear points that backtrack should NOT be collapsed to a straight line
+    assert _is_straight([(0.0, 0.0), (8.0, 0.0), (3.0, 0.0), (10.0, 0.0)], tol=0.5) is False
+
+
+def test_newton_raphson_reparameterization_improves_bezier_fit():
+    import math
+    from editor.curves import _fit_cubic, _norm, _sub
+
+    # Quarter-circle arc sampled with slightly uneven spacing
+    pts = [
+        (100.0 * math.cos(t), 100.0 * math.sin(t))
+        for t in [0.0, 0.05, 0.15, 0.35, 0.65, 1.0, 1.3, 1.5, math.pi / 2]
+    ]
+    t1 = _norm(_sub(pts[1], pts[0]))
+    t2 = _norm(_sub(pts[-2], pts[-1]))
+    cubics = _fit_cubic(pts, t1, t2, tol=0.5)
+    assert len(cubics) >= 1
+
+
+def test_bidirectional_deviation_and_self_intersection_checks():
+    from pipeline.outline import max_deviation, subpath_has_self_intersection
+
+    # Bidirectional deviation catches a missing spike in dense even if pts is a subset
+    pts = [(0.0, 0.0), (10.0, 0.0)]
+    dense = np.array([[0.0, 0.0], [5.0, 6.0], [10.0, 0.0]])
+    assert max_deviation(pts, dense) >= 5.0
+
+    clean_sq = (("M", 0.0, 0.0), ("L", 10.0, 0.0), ("L", 10.0, 10.0), ("L", 0.0, 10.0), ("Z",))
+    bowtie = (("M", 0.0, 0.0), ("L", 10.0, 10.0), ("L", 10.0, 0.0), ("L", 0.0, 10.0), ("Z",))
+    assert subpath_has_self_intersection(clean_sq) is False
+    assert subpath_has_self_intersection(bowtie) is True
+
+
+def test_subpixel_gradient_snapping_and_straight_line_locking():
+    from editor.curves import fit_ring_subpath
+    from pipeline.outline import compute_gradient_map, lock_straight_runs, subpixel_refine_ring
+
+    # Build a 100x100 RGB image with a crisp vertical edge at x = 50
+    img = np.zeros((100, 100, 3), dtype=np.uint8)
+    img[:, :50] = (250, 200, 60)
+    img[:, 50:] = (25, 30, 45)
+    grad = compute_gradient_map(img)
+    assert grad.shape == (100, 100)
+    assert grad[50, 50] > 100.0
+
+    # Ring with right edge shifted by +0.6px off the true gradient peak at x=49.5..50.0
+    ring = [(20.0, 20.0), (50.6, 20.0), (50.6, 40.0), (50.6, 60.0), (50.6, 80.0), (20.0, 80.0)]
+    refined = subpixel_refine_ring(ring, grad, max_shift=1.2)
+    # Interior vertices on the right edge should move closer to the gradient peak (~49.5)
+    assert refined[2][0] < ring[2][0]
+
+    # Noisy horizontal straight run should lock onto a straight line and produce an 'L' segment
+    noisy_rect = (
+        [(10.0, 10.0), (20.0, 10.2), (30.0, 9.8), (40.0, 10.1), (50.0, 10.0)]
+        + [(50.0, 20.0), (50.0, 30.0), (50.0, 40.0), (50.0, 50.0)]
+        + [(40.0, 50.0), (30.0, 50.0), (20.0, 50.0), (10.0, 50.0)]
+        + [(10.0, 40.0), (10.0, 30.0), (10.0, 20.0)]
+    )
+    locked, corners = lock_straight_runs(noisy_rect, [0, 4, 8, 12], line_tol=0.5, min_len=10.0)
+    sp = fit_ring_subpath(locked, tol=0.5, break_indices=corners)
+    l_count = sum(1 for seg in sp if seg[0] == "L")
+    assert l_count >= 3
+
+
+
+

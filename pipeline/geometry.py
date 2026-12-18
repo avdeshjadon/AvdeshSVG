@@ -33,6 +33,8 @@ from pipeline.outline import (
     CORNER_ANGLE_DEG,
     FITTER_CORNER_ANGLE_DEG,
     collapse_straight_cubics as _collapse_straight_cubics,
+    compute_gradient_map as _compute_gradient_map,
+    lock_straight_runs as _lock_straight_runs,
     macro_corner_indices as _macro_corner_indices,
     max_deviation as _max_deviation,
     polyline_subpath as _polyline_subpath,
@@ -41,6 +43,8 @@ from pipeline.outline import (
     ring_area_and_perim as _ring_area_and_perim,
     ring_bbox as _ring_bbox,
     smooth_ring as _smooth_ring,
+    subpixel_refine_ring as _subpixel_refine_ring,
+    subpath_has_self_intersection as _subpath_has_self_intersection,
     subpath_within_bbox as _subpath_within_bbox,
 )
 
@@ -102,9 +106,10 @@ def polish_svg(
     kept = filter_layer_noise(parsed_items, width, height, min_speckle_area, contrast_de)
     color_remap = _optimize_colors_ciede2000(kept, delta_e_thresh)
 
-    # Stage 3: Outline smoothing & Shared Boundary Graph preparation
+    # Stage 3: Sub-pixel gradient snapping, outline smoothing & Shared Boundary Graph
     canvas_dim = max(width, height)
     scale = max(0.6, min(4.0, canvas_dim / 1000.0))
+    grad_map = _compute_gradient_map(source_rgb) if source_rgb is not None else None
 
     item_plans: list[dict[str, Any]] = []
     graph_rings: list[list[tuple[float, float]]] = []
@@ -143,18 +148,24 @@ def polish_svg(
         step = max(1.0, 1.35 * scale)
 
         sp_entries: list[dict[str, Any]] = []
+        eff_sigma = sigma * 0.60 if grad_map is not None else sigma
         for sp, ring, is_closed in zip(it.subpaths, it.rings, closed_flags):
             if not is_closed or len(sp) < 4 or len(ring) < 6:
                 sp_entries.append({"orig": sp})
                 continue
-            perim = _ring_area_and_perim(ring)[1]
+            work_ring = (
+                _subpixel_refine_ring(ring, grad_map, max_shift=min(1.35, 1.1 * scale))
+                if grad_map is not None
+                else ring
+            )
+            perim = _ring_area_and_perim(work_ring)[1]
             dstep = max(1.0, perim / 5000.0)
-            dense = _resample_closed(ring, dstep)
-            corners = _macro_corner_indices(ring, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
+            dense = _resample_closed(work_ring, dstep)
+            corners = _macro_corner_indices(work_ring, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
             smoothed: list[tuple[float, float]] | None = None
             smoothed_corners: list[int] = []
             for factor in (1.0, 0.6, 0.35, 0.0):
-                cand, cand_corners = _smooth_ring(ring, corners, sigma * factor, step)
+                cand, cand_corners = _smooth_ring(work_ring, corners, eff_sigma * factor, step)
                 if len(cand) < 4:
                     continue
                 if factor == 0.0 or _max_deviation(cand, dense) <= dev_limit + dstep:
@@ -205,15 +216,28 @@ def polish_svg(
                 new_subpaths.append(ent["orig"])
                 continue
             sm, sm_corners = graph_rings[g_idx], graph_corners[g_idx]
+            sm, sm_corners = _lock_straight_runs(
+                sm,
+                sm_corners,
+                line_tol=max(0.35, 0.45 * scale),
+                min_len=max(16.0, 16.0 * scale),
+            )
             fitted: Subpath | None = None
             for tol_mul in (1.25, 0.8, 1.8):
                 cand_sp = fit_ring_subpath(
                     sm, tol=ent["local_tol"] * tol_mul, break_indices=sm_corners, corner_angle=FITTER_CORNER_ANGLE_DEG
                 )
-                if cand_sp and _subpath_within_bbox(cand_sp, ent["ring_box"], ent["margin"]):
+                if (
+                    cand_sp
+                    and _subpath_within_bbox(cand_sp, ent["ring_box"], ent["margin"])
+                    and not _subpath_has_self_intersection(cand_sp)
+                ):
                     fitted = _collapse_straight_cubics(cand_sp, straight_tol=ent["straight_tol"])
                     break
-            new_subpaths.append(fitted if fitted is not None else _polyline_subpath(sm))
+            if fitted is None:
+                poly_sp = _polyline_subpath(sm)
+                fitted = poly_sp if not _subpath_has_self_intersection(poly_sp) else ent["orig"]
+            new_subpaths.append(fitted)
             changed = True
 
         it, fill = plan["item"], plan["fill"]
