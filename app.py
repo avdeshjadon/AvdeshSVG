@@ -90,12 +90,55 @@ HTML_PAGE = r"""<!DOCTYPE html>
       gap: 22px;
     }
 
-    header {
-      text-align: center;
+    header, nav.navbar, footer.footer {
       display: flex;
-      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    nav.navbar {
+      background: var(--card);
+      border: var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-md);
+      padding: 12px 20px;
+    }
+
+    .brand {
+      display: inline-flex;
       align-items: center;
       gap: 10px;
+      font-size: 19px;
+      font-weight: 900;
+      letter-spacing: -0.02em;
+      color: var(--ink);
+      text-decoration: none;
+    }
+
+    .brand-mark {
+      width: 32px;
+      height: 32px;
+      border-radius: 10px;
+      border: var(--border);
+      background: var(--yellow);
+      box-shadow: 2px 2px 0px #0F172A;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 15px;
+      font-weight: 900;
+    }
+
+    footer.footer {
+      background: var(--lavender);
+      border: var(--border);
+      border-radius: 18px;
+      box-shadow: var(--shadow-md);
+      padding: 14px 20px;
+      font-size: 13px;
+      font-weight: 700;
     }
 
     .pill {
@@ -352,17 +395,18 @@ HTML_PAGE = r"""<!DOCTYPE html>
   <div class="blob blob-4"></div>
 
   <main class="container">
-    <header>
-      <span class="pill">AvdeshSVG · Hybrid AI + Rust Spline Engine</span>
-      <h1>Raster to Clean SVG</h1>
-      <p class="subtitle">Drop a PNG, JPG, or WebP image. The hybrid pipeline automatically cleans edges, preserves exact colors, and fits crisp Bezier curves.</p>
-    </header>
+    <nav class="navbar">
+      <a class="brand" href="/">
+        <span class="brand-mark">A</span>
+        <span>AvdeshSVG</span>
+      </a>
+      <span class="pill mint">Made by AvdeshJadon</span>
+    </nav>
 
     <section class="card">
       <div id="dropZone" class="drop-zone" tabindex="0" role="button" aria-label="Upload raster image">
         <input id="fileInput" type="file" accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden />
         <p class="drop-title" id="dropTitle">Drop an image here, or click to browse</p>
-        <p class="drop-hint">Supports PNG, JPG, JPEG, and WebP · Automatic hybrid vectorization</p>
       </div>
 
       <div class="toolbar">
@@ -411,6 +455,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
         <div id="paletteBar" class="palette-bar"></div>
       </div>
     </section>
+
+    <footer class="footer">
+      <span>AvdeshSVG Studio</span>
+      <span>Made by AvdeshJadon</span>
+    </footer>
   </main>
 
   <script>
@@ -627,7 +676,7 @@ HTML_PAGE = r"""<!DOCTYPE html>
               toggleCodeBtn.disabled = false;
               downloadBtn.disabled = false;
               copyBtn.disabled = false;
-              svgMeta.textContent = `${evt.elapsed_seconds}s · ${evt.device} (${evt.dtype})`;
+              svgMeta.textContent = "Ready";
               renderPalette(evt.palette || []);
               setStatus("Engine Ready", "mint");
             } else if (evt.type === "error") {
