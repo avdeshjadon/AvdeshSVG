@@ -387,6 +387,60 @@ def _macro_corner_indices(
     return corners
 
 
+def _resample_between_corners(
+    ring: list[tuple[float, float]],
+    corners: list[int],
+    step_px: float = 2.5,
+) -> tuple[list[tuple[float, float]], list[int]]:
+    """Resample each smooth run between macro corners at uniform arc-length spacing."""
+    n = len(ring)
+    if n < 6:
+        return ring, corners
+
+    def _sample_run(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        if len(pts) < 2:
+            return pts
+        cum = [0.0]
+        for k in range(1, len(pts)):
+            cum.append(cum[-1] + math.hypot(pts[k][0] - pts[k - 1][0], pts[k][1] - pts[k - 1][1]))
+        total = cum[-1]
+        if total <= step_px * 1.5:
+            return pts
+        m = max(2, int(round(total / step_px)))
+        out: list[tuple[float, float]] = [pts[0]]
+        seg_idx = 0
+        for s_i in range(1, m):
+            target = (s_i / m) * total
+            while seg_idx + 1 < len(cum) and cum[seg_idx + 1] < target:
+                seg_idx += 1
+            seg_len = cum[seg_idx + 1] - cum[seg_idx]
+            t = (target - cum[seg_idx]) / seg_len if seg_len > 1e-9 else 0.0
+            p0, p1 = pts[seg_idx], pts[seg_idx + 1]
+            out.append((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])))
+        out.append(pts[-1])
+        return out
+
+    if not corners:
+        closed_pts = list(ring) + [ring[0]]
+        sampled = _sample_run(closed_pts)
+        return sampled[:-1], []
+
+    new_ring: list[tuple[float, float]] = []
+    new_corners: list[int] = []
+    k_cnt = len(corners)
+    for idx_c in range(k_cnt):
+        c0 = corners[idx_c]
+        c1 = corners[(idx_c + 1) % k_cnt]
+        if c1 > c0:
+            run = ring[c0 : c1 + 1]
+        else:
+            run = ring[c0:] + ring[: c1 + 1]
+        sampled = _sample_run(run)
+        new_corners.append(len(new_ring))
+        new_ring.extend(sampled[:-1])
+    return new_ring, new_corners
+
+
 def _fair_ring_preserve_corners(
     ring: list[tuple[float, float]],
     pinned_indices: set[int],
@@ -454,16 +508,17 @@ def _refine_subpaths_adaptive(
     thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
     if item.area < 200.0:
         local_tol = curve_tol * 0.45
-        fair_passes = 1 if item.area >= 40.0 else 0
+        fair_passes = 2 if item.area >= 40.0 else 0
     elif thickness < 3.0:
-        local_tol = curve_tol * 0.65 * scale_boost
-        fair_passes = 3
-    else:
-        local_tol = curve_tol * 0.90 * scale_boost
+        local_tol = curve_tol * 0.70 * scale_boost
         fair_passes = 4
+    else:
+        local_tol = curve_tol * 1.10 * scale_boost
+        fair_passes = 6
 
-    straight_tol = max(0.35, 0.55 * scale_boost)
-    min_arm = max(3.5, 4.0 * scale_boost)
+    straight_tol = max(0.40, 0.60 * scale_boost)
+    min_arm = max(3.5, 4.5 * scale_boost)
+    resample_step = max(2.0, 2.5 * scale_boost)
 
     new_subpaths: list[Subpath] = []
     changed = False
@@ -473,15 +528,16 @@ def _refine_subpaths_adaptive(
             new_subpaths.append(sp)
             continue
         ring_box = _ring_bbox(ring)
-        margin = max(2.5, min(6.0, 2.5 * local_tol))
+        margin = max(2.5, min(7.0, 2.5 * local_tol))
         corners = _macro_corner_indices(ring, corner_angle=38.0, min_arm=min_arm)
-        faired = _fair_ring_preserve_corners(ring, set(corners), passes=fair_passes)
-        fitted = fit_ring_subpath(faired, tol=local_tol, break_indices=corners, corner_angle=50.0)
+        uniform_ring, uniform_corners = _resample_between_corners(ring, corners, step_px=resample_step)
+        faired = _fair_ring_preserve_corners(uniform_ring, set(uniform_corners), passes=fair_passes)
+        fitted = fit_ring_subpath(faired, tol=local_tol, break_indices=uniform_corners, corner_angle=50.0)
         if fitted and len(fitted) <= int(len(sp) * 0.95) and _subpath_within_bbox(fitted, ring_box, margin):
             new_subpaths.append(_collapse_straight_cubics(fitted, straight_tol=straight_tol))
             changed = True
             continue
-        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, break_indices=corners, corner_angle=50.0)
+        fitted_tight = fit_ring_subpath(faired, tol=local_tol * 0.5, break_indices=uniform_corners, corner_angle=50.0)
         if fitted_tight and len(fitted_tight) <= int(len(sp) * 0.98) and _subpath_within_bbox(fitted_tight, ring_box, margin):
             new_subpaths.append(_collapse_straight_cubics(fitted_tight, straight_tol=straight_tol))
             changed = True
