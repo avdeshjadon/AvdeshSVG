@@ -6,3 +6,7 @@ numpy>=2.0.0
 Pillow>=10.4.0
 vtracer>=1.0.0
 maturin>=1.7.0
+shapely>=2.0.0
+scipy>=1.13.0
+pytest>=8.0.0
+httpx2>=2.0.0

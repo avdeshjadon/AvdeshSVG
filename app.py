@@ -10,10 +10,42 @@ import webbrowser
 from pathlib import Path
 
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from pipeline import VectorizePipeline
+
+from editor.background import mask_to_geometry
+from editor.corners import analyze_corners, set_corner_style, set_single_corner
+from editor.document import Region, VectorDocument, parse_svg_document
+from editor.geometry_ops import (
+    detect_repetitions,
+    simplify_regions,
+    symmetrize_regions,
+    sync_repeated_group,
+    transform_regions,
+)
+from editor.palette import (
+    add_color,
+    merge_colors_into,
+    merge_similar,
+    palette_entries,
+    recolor_color,
+    recolor_regions,
+    reduce_palette,
+    remove_color,
+    select_by_color,
+)
+from editor.primitives import clear_primitives, fit_primitives
+from editor.session import STORE, Session
+from editor.topology import (
+    build_topology,
+    merge_regions,
+    neighbors_of,
+    remove_regions,
+    shared_boundary,
+)
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp"}
@@ -759,9 +791,21 @@ HTML_PAGE = r"""<!DOCTYPE html>
 """
 
 
-@app.get("/", response_class=HTMLResponse)
-async def index() -> HTMLResponse:
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+@app.get("/", response_class=FileResponse)
+async def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/classic", response_class=HTMLResponse)
+async def classic_index() -> HTMLResponse:
     return HTMLResponse(content=HTML_PAGE)
+
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/api/status")
@@ -788,6 +832,20 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Conversion failed: {exc}") from exc
 
+    try:
+        sess = await asyncio.to_thread(
+            STORE.create,
+            result.get("svg", ""),
+            raw_bytes,
+            file.content_type or "image/png",
+            filename or "upload",
+        )
+        result["session_id"] = sess.id
+        result["source_url"] = f"/api/sessions/{sess.id}/source"
+        result["svg_url"] = f"/api/sessions/{sess.id}/svg"
+    except Exception as exc:
+        result["session_error"] = f"Could not create editing session: {exc}"
+
     return JSONResponse(result)
 
 
@@ -812,6 +870,19 @@ async def convert_image_stream(file: UploadFile = File(...)) -> StreamingRespons
     def _produce() -> None:
         try:
             for event in pipeline.run_stream(raw_bytes):
+                if event.get("type") == "done":
+                    try:
+                        sess = STORE.create(
+                            event.get("svg", ""),
+                            raw_bytes,
+                            file.content_type or "image/png",
+                            filename or "upload",
+                        )
+                        event["session_id"] = sess.id
+                        event["source_url"] = f"/api/sessions/{sess.id}/source"
+                        event["svg_url"] = f"/api/sessions/{sess.id}/svg"
+                    except Exception as exc:
+                        event["session_error"] = f"Could not create editing session: {exc}"
                 loop.call_soon_threadsafe(queue.put_nowait, json.dumps(event) + "\n")
         except Exception as exc:
             err_payload = json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
@@ -829,6 +900,517 @@ async def convert_image_stream(file: UploadFile = File(...)) -> StreamingRespons
             yield item
 
     return StreamingResponse(_event_generator(), media_type="application/x-ndjson")
+
+
+
+# ---------------------------------------------------------------------------
+# Editing session API
+# ---------------------------------------------------------------------------
+
+def _get_session(sid: str) -> Session:
+    try:
+        return STORE.get(sid)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Editing session not found or expired.")
+
+
+def _run(sid: str, fn):
+    sess = _get_session(sid)
+    with sess.lock:
+        try:
+            result = fn(sess)
+        except HTTPException:
+            raise
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Operation failed: {exc}") from exc
+        sess.touch()
+        return {"result": result, "state": sess.snapshot()}
+
+
+def _json_response(payload: dict, sid: str | None = None) -> JSONResponse:
+    if sid:
+        try:
+            sess = STORE.get(sid)
+            payload.setdefault("background", sess.background_status())
+        except Exception:
+            pass
+    return JSONResponse(payload)
+
+
+@app.get("/api/sessions/{sid}")
+async def get_session_state(sid: str, corners: int = 0) -> JSONResponse:
+    sess = _get_session(sid)
+    with sess.lock:
+        snap = sess.snapshot(include_geometry=bool(corners))
+        if corners:
+            snap["corners"] = sess._corners_summary()
+        snap["background"] = sess.background_status()
+    return JSONResponse(snap)
+
+
+@app.get("/api/sessions/{sid}/svg")
+async def get_session_svg(sid: str) -> Response:
+    sess = _get_session(sid)
+    with sess.lock:
+        svg = sess.document.to_svg()
+    headers = {"Content-Disposition": f'attachment; filename="{Path(sess.filename).stem or "vector"}.svg"'}
+    return Response(content=svg, media_type="image/svg+xml", headers=headers)
+
+
+@app.get("/api/sessions/{sid}/source")
+async def get_session_source(sid: str) -> Response:
+    sess = _get_session(sid)
+    return Response(content=sess.source_bytes, media_type=sess.source_mime)
+
+
+@app.post("/api/sessions/{sid}/undo")
+async def session_undo(sid: str) -> JSONResponse:
+    return JSONResponse(_run(sid, lambda s: {"undone": s.document.undo()}))
+
+
+@app.post("/api/sessions/{sid}/redo")
+async def session_redo(sid: str) -> JSONResponse:
+    return JSONResponse(_run(sid, lambda s: {"redone": s.document.redo()}))
+
+
+@app.post("/api/sessions/{sid}/selection")
+async def session_selection(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        ids = [str(i) for i in payload.get("region_ids", [])]
+        mode = payload.get("mode", "replace")
+        valid = {r.id for r in sess.document.regions}
+        ids = [i for i in ids if i in valid]
+        if mode == "replace":
+            sess.document.selection = set(ids)
+        elif mode == "add":
+            sess.document.selection |= set(ids)
+        elif mode == "toggle":
+            for i in ids:
+                if i in sess.document.selection:
+                    sess.document.selection.remove(i)
+                else:
+                    sess.document.selection.add(i)
+        elif mode == "clear":
+            sess.document.selection.clear()
+        else:
+            raise ValueError("selection mode must be replace, add, toggle or clear")
+        return {"selection": sorted(sess.document.selection)}
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/regions/delete")
+async def session_delete_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(_run(sid, lambda s: remove_regions(s.document, payload.get("region_ids", []))))
+
+
+@app.post("/api/sessions/{sid}/regions/merge")
+async def session_merge_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(sid, lambda s: merge_regions(s.document, payload.get("region_ids", []), payload.get("fill")))
+    )
+
+
+@app.post("/api/sessions/{sid}/regions/style")
+async def session_style_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        raw_ids = payload.get("region_ids") or sorted(sess.document.selection)
+        ids = set(str(i) for i in raw_ids)
+        if not ids:
+            raise ValueError("No regions selected.")
+        valid = {r.id for r in sess.document.regions}
+        missing = sorted(ids - valid)
+        if missing:
+            raise ValueError(f"Unknown regions: {missing}")
+        changes: dict = {}
+        if "fill" in payload and payload["fill"] is not None:
+            from editor.color import normalize_hex
+
+            hx = normalize_hex(str(payload["fill"]))
+            if not hx:
+                raise ValueError("Invalid fill color.")
+            changes["fill"] = hx
+        if "fill_opacity" in payload:
+            changes["fill_opacity"] = max(0.0, min(1.0, float(payload["fill_opacity"])))
+        if "visible" in payload:
+            changes["visible"] = bool(payload["visible"])
+        if "stroke" in payload:
+            if payload["stroke"] in (None, "", "none"):
+                changes["stroke"] = None
+                changes["stroke_width"] = 0.0
+            else:
+                from editor.color import normalize_hex
+
+                hx = normalize_hex(str(payload["stroke"]))
+                if not hx:
+                    raise ValueError("Invalid stroke color.")
+                changes["stroke"] = hx
+        if "stroke_width" in payload:
+            changes["stroke_width"] = max(0.0, float(payload["stroke_width"]))
+        if "fill_rule" in payload and payload["fill_rule"] in ("evenodd", "nonzero"):
+            changes["fill_rule"] = payload["fill_rule"]
+        if not changes:
+            raise ValueError("No style changes supplied.")
+        new_regions = [r.replace(**changes) if r.id in ids else r for r in sess.document.regions]
+        sess.document.commit(regions=new_regions)
+        return {"changed": len(ids), "changes": changes}
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/regions/recolor")
+async def session_recolor_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(sid, lambda s: recolor_regions(s.document, payload.get("region_ids", []), payload.get("color", "")))
+    )
+
+
+@app.post("/api/sessions/{sid}/regions/transform")
+async def session_transform_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        return transform_regions(
+            sess.document,
+            region_ids=payload.get("region_ids"),
+            translate=payload.get("translate"),
+            scale=payload.get("scale"),
+            rotate=payload.get("rotate"),
+            origin=payload.get("origin"),
+            mirror_axis=payload.get("mirror_axis"),
+            mirror_coordinate=payload.get("mirror_coordinate"),
+        )
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/regions/simplify")
+async def session_simplify_regions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(
+            sid,
+            lambda s: simplify_regions(
+                s.document, float(payload.get("tolerance", 0.8)), payload.get("region_ids")
+            ),
+        )
+    )
+
+
+@app.post("/api/sessions/{sid}/regions/primitives")
+async def session_fit_primitives(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(
+            sid,
+            lambda s: fit_primitives(
+                s.document, payload.get("region_ids"), float(payload.get("tolerance", 0.025))
+            ),
+        )
+    )
+
+
+@app.post("/api/sessions/{sid}/regions/primitives/clear")
+async def session_clear_primitives(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(_run(sid, lambda s: clear_primitives(s.document, payload.get("region_ids"))))
+
+
+@app.post("/api/sessions/{sid}/regions/symmetrize")
+async def session_symmetrize(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(
+            sid,
+            lambda s: symmetrize_regions(
+                s.document,
+                axis=payload.get("axis", "vertical"),
+                mode=payload.get("mode", "union"),
+                coordinate=payload.get("coordinate"),
+                region_ids=payload.get("region_ids"),
+            ),
+        )
+    )
+
+
+@app.get("/api/sessions/{sid}/topology")
+async def session_topology(sid: str) -> JSONResponse:
+    sess = _get_session(sid)
+    with sess.lock:
+        return JSONResponse(build_topology(sess.document.regions))
+
+
+@app.post("/api/sessions/{sid}/topology/neighbors")
+async def session_topology_neighbors(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        rid = str(payload.get("region_id", ""))
+        if not rid:
+            raise ValueError("region_id is required")
+        return {"region_id": rid, "neighbors": neighbors_of(sess.document.regions, rid, int(payload.get("depth", 1)))}
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/topology/shared-boundary")
+async def session_shared_boundary(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _get_session(sid)
+    a = sess.document.get(str(payload.get("a", "")))
+    b = sess.document.get(str(payload.get("b", "")))
+    if a is None or b is None:
+        raise HTTPException(status_code=400, detail="Unknown region ids.")
+    return JSONResponse(shared_boundary(a, b))
+
+
+@app.get("/api/sessions/{sid}/palette")
+async def session_palette(sid: str) -> JSONResponse:
+    sess = _get_session(sid)
+    with sess.lock:
+        return JSONResponse({"palette": palette_entries(sess.document)})
+
+
+@app.post("/api/sessions/{sid}/palette/recolor")
+async def session_palette_recolor(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(sid, lambda s: recolor_color(s.document, payload.get("color", ""), payload.get("new_color", "")))
+    )
+
+
+@app.post("/api/sessions/{sid}/palette/merge")
+async def session_palette_merge(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(sid, lambda s: merge_colors_into(s.document, payload.get("sources", []), payload.get("target", "")))
+    )
+
+
+@app.post("/api/sessions/{sid}/palette/similar")
+async def session_palette_similar(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(
+            sid,
+            lambda s: merge_similar(
+                s.document,
+                float(payload.get("threshold", 8.0)),
+                payload.get("max_colors"),
+            ),
+        )
+    )
+
+
+@app.post("/api/sessions/{sid}/palette/select")
+async def session_palette_select(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        ids = select_by_color(
+            sess.document,
+            payload.get("color", ""),
+            float(payload.get("tolerance", 0.0)),
+            str(payload.get("method", "2000")),
+        )
+        sess.document.selection = set(ids)
+        return {"region_ids": ids}
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/palette/add")
+async def session_palette_add(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(_run(sid, lambda s: add_color(s.document, payload.get("color", ""))))
+
+
+@app.post("/api/sessions/{sid}/palette/remove")
+async def session_palette_remove(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(sid, lambda s: remove_color(s.document, payload.get("color", ""), payload.get("mode", "delete")))
+    )
+
+
+@app.post("/api/sessions/{sid}/palette/reduce")
+async def session_palette_reduce(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    return JSONResponse(
+        _run(
+            sid,
+            lambda s: reduce_palette(
+                s.document, int(payload.get("max_colors", 8)), float(payload.get("threshold", 100.0))
+            ),
+        )
+    )
+
+
+@app.get("/api/sessions/{sid}/corners")
+async def session_corners(sid: str, region_id: str | None = None) -> JSONResponse:
+    sess = _get_session(sid)
+    with sess.lock:
+        try:
+            if region_id is not None:
+                r = sess.document.get(region_id)
+                if r is None:
+                    raise HTTPException(status_code=404, detail="Region not found.")
+                return JSONResponse(analyze_corners(r))
+            return JSONResponse(analyze_corners(sess.document))
+        except HTTPException:
+            raise
+
+
+@app.post("/api/sessions/{sid}/corners/style")
+async def session_corner_style(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        action = str(payload.get("action", payload.get("style", "round")))
+        radius = float(payload.get("radius", 8.0))
+        return set_corner_style(
+            sess.document,
+            action,
+            radius,
+            payload.get("region_ids"),
+            payload.get("corner_ids"),
+            float(payload.get("sharp_angle", 55.0)),
+            float(payload.get("rounded_angle", 22.0)),
+            float(payload.get("uncertain_angle", 12.0)),
+        )
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/corners/single")
+async def session_corner_single(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        return set_single_corner(
+            sess.document,
+            str(payload.get("corner_id", "")),
+            str(payload.get("type", "round")),
+            float(payload.get("radius", 8.0)),
+        )
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.get("/api/sessions/{sid}/repetitions")
+async def session_repetitions(sid: str) -> JSONResponse:
+    def op(sess: Session):
+        groups = detect_repetitions(sess.document)
+        sess.repetition_groups = groups
+        return {"groups": groups}
+
+    return JSONResponse(_run(sid, op))
+
+
+@app.post("/api/sessions/{sid}/repetitions/sync")
+async def session_sync_repetitions(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    def op(sess: Session):
+        source_id = str(payload.get("source_id", ""))
+        if not source_id:
+            raise ValueError("source_id is required")
+        groups = sess.repetition_groups or detect_repetitions(sess.document)
+        sess.repetition_groups = groups
+        group = None
+        for g in groups:
+            if source_id in g.get("members", []):
+                group = g
+                break
+        if group is None:
+            raise ValueError("Source region does not belong to a repeated-shape group.")
+        return sync_repeated_group(sess.document, group["transforms"], source_id, payload.get("target_ids"))
+
+    return JSONResponse(_run(sid, op))
+
+
+# ---------------------------------------------------------------------------
+# Background removal API
+# ---------------------------------------------------------------------------
+
+@app.get("/api/sessions/{sid}/background")
+async def session_background(sid: str) -> JSONResponse:
+    sess = _get_session(sid)
+    return JSONResponse(sess.background_status())
+
+
+def _bg_session(sid: str):
+    sess = _get_session(sid)
+    if sess.background is None:
+        raise HTTPException(status_code=400, detail="Source image is unavailable for background editing.")
+    return sess
+
+
+@app.post("/api/sessions/{sid}/background/analyze")
+async def session_background_analyze(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        try:
+            st = sess.background.analyze(payload.get("tolerance"), payload.get("colors"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Background analysis failed: {exc}") from exc
+        return JSONResponse({"result": st, "background": sess.background_status()})
+
+
+@app.post("/api/sessions/{sid}/background/toggle")
+async def session_background_toggle(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        try:
+            st = sess.background.toggle_component(int(payload.get("component_id", 0)), payload.get("keep"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse({"result": st, "background": sess.background_status()})
+
+
+@app.post("/api/sessions/{sid}/background/toggle-at")
+async def session_background_toggle_at(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        bg = sess.background
+        if bg.labels is None:
+            raise HTTPException(status_code=400, detail="No color components available; analyze an opaque image first.")
+        nx = float(payload.get("x", 0.5))
+        ny = float(payload.get("y", 0.5))
+        px = max(0, min(bg.width - 1, int(nx * (bg.width - 1))))
+        py = max(0, min(bg.height - 1, int(ny * (bg.height - 1))))
+        cid = int(bg.labels[py, px])
+        if cid == 0:
+            raise HTTPException(status_code=400, detail="Clicked pixel is not part of an analyzed background-color component.")
+        try:
+            st = bg.toggle_component(cid, payload.get("keep"))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse({"result": st, "background": sess.background_status()})
+
+@app.post("/api/sessions/{sid}/background/brush")
+async def session_background_brush(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        try:
+            st = sess.background.brush(payload.get("strokes", []))
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse({"result": st, "background": sess.background_status()})
+
+
+@app.post("/api/sessions/{sid}/background/reset")
+async def session_background_reset(sid: str) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        return JSONResponse({"result": sess.background.reset(), "background": sess.background_status()})
+
+
+@app.post("/api/sessions/{sid}/background/apply")
+async def session_background_apply(sid: str, payload: dict = Body(default={})) -> JSONResponse:
+    sess = _bg_session(sid)
+    with sess.lock:
+        try:
+            res = sess.background.apply(sess.document, float(payload.get("simplify_tol", 0.8)))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        sess.touch()
+        return JSONResponse({"result": res, "background": sess.background_status(), "state": sess.snapshot()})
+
+
+@app.get("/api/sessions/{sid}/background/mask.png")
+async def session_background_mask(sid: str) -> Response:
+    sess = _bg_session(sid)
+    with sess.lock:
+        data = sess.background.mask_png()
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/sessions/{sid}/background/cutout.png")
+async def session_background_cutout(sid: str) -> Response:
+    sess = _bg_session(sid)
+    with sess.lock:
+        data = sess.background.cutout_png()
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
 
 
 def main() -> int:
