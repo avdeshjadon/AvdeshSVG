@@ -47,6 +47,8 @@ from pipeline.outline import (
     compute_gradient_map,
     lock_straight_runs,
     macro_corner_indices,
+    open_corner_indices,
+    ring_area_and_perim,
     smooth_ring,
     subpixel_refine_ring,
 )
@@ -213,7 +215,7 @@ def build_region_label_map(
     min_speckle = max(24, int(round(base_speckle * scale * scale * 9.0)))
 
     # Absorb tiny speckles into their dominant FOREGROUND 4-neighbor (c > 0, never punch holes!)
-    for _ in range(3):
+    for _ in range(5):
         small_ids = np.where((areas > 0) & (areas < min_speckle))[0]
         small_ids = small_ids[small_ids != 0]
         if small_ids.size == 0:
@@ -383,7 +385,7 @@ def _fit_open_chain(
     curve_tol: float,
     smooth_sigma: float,
 ) -> list[Segment]:
-    """Sub-pixel refine + smooth + straight-lock + Bezier fit an open chain with pinned endpoints."""
+    """Sub-pixel refine + corner-pinned smooth + Bezier fit an open chain."""
     if len(pts) <= 2:
         return [("L", float(pts[-1][0]), float(pts[-1][1]))]
 
@@ -391,40 +393,63 @@ def _fit_open_chain(
     p_end = pts[-1]
 
     work = list(pts)
+    min_arm = max(4.5 * scale, 5.0)
+    # Detect sharp internal corners BEFORE sub-pixel shift so corners stay crisp
+    internal_corners = open_corner_indices(work, corner_angle=CORNER_ANGLE_DEG, min_arm=min_arm)
+    corner_set = set(internal_corners)
+
     if grad_map is not None and len(work) >= 4:
-        # Sub-pixel refine interior vertices while pinning endpoints exact at T-junctions
+        # Sub-pixel refine interior non-corner vertices while pinning endpoints & corners
         refined = subpixel_refine_ring(work, grad_map, max_shift=min(1.25, 1.0 * scale))
-        work = [p_start] + refined[1:-1] + [p_end]
+        work = [
+            work[i] if (i == 0 or i == len(work) - 1 or i in corner_set) else refined[i]
+            for i in range(len(work))
+        ]
 
     step = max(1.0, 1.35 * scale)
-    arr = np.asarray(work, dtype=np.float64)
-    resamp, length = _resample_open(arr, step)
     eff_sigma = (smooth_sigma * 0.85 if grad_map is not None else smooth_sigma) * scale
-    sg = min(eff_sigma, length / 6.0)
-    sm_arr = _smooth_polyline(resamp, sg, step, closed=False)
-    sm = [(float(x), float(y)) for x, y in sm_arr]
-    sm[0] = p_start
-    sm[-1] = p_end
-
-    if len(sm) <= 2:
-        return [("L", float(p_end[0]), float(p_end[1]))]
-
     tol = max(0.35, curve_tol * 0.9 * scale)
-    run = _simplify_run(sm, tol * 0.25)
-    if len(run) == 2 or _is_straight(run, tol * 0.72):
-        return [("L", float(p_end[0]), float(p_end[1]))]
+    straight_tol = max(0.45, 0.55 * scale)
 
-    t1, t2 = _run_tangents(run)
-    cubics = _fit_cubic(run, t1, t2, tol)
-    segs: list[Segment] = []
-    for _, c1, c2, p3 in cubics:
-        segs.append(("C", float(c1[0]), float(c1[1]), float(c2[0]), float(c2[1]), float(p3[0]), float(p3[1])))
-    if segs:
-        last = segs[-1]
-        if last[0] == "C":
-            segs[-1] = ("C", last[1], last[2], last[3], last[4], float(p_end[0]), float(p_end[1]))
-    sp = collapse_straight_cubics((("M", float(p_start[0]), float(p_start[1])),) + tuple(segs), straight_tol=max(0.45, 0.55 * scale))
-    return list(sp[1:])
+    breaks = [0] + internal_corners + [len(work) - 1]
+    all_segs: list[Segment] = []
+    for bi in range(len(breaks) - 1):
+        i0, i1 = breaks[bi], breaks[bi + 1]
+        sub = work[i0 : i1 + 1]
+        if len(sub) < 2:
+            continue
+        sub_end = sub[-1]
+        if len(sub) == 2:
+            all_segs.append(("L", float(sub_end[0]), float(sub_end[1])))
+            continue
+        arr = np.asarray(sub, dtype=np.float64)
+        resamp, length = _resample_open(arr, step)
+        sg = min(eff_sigma, length / 6.0)
+        sm_arr = _smooth_polyline(resamp, sg, step, closed=False)
+        sm = [(float(x), float(y)) for x, y in sm_arr]
+        sm[0] = sub[0]
+        sm[-1] = sub_end
+
+        run = _simplify_run(sm, tol * 0.25)
+        if len(run) <= 2 or _is_straight(run, tol * 0.72):
+            all_segs.append(("L", float(sub_end[0]), float(sub_end[1])))
+            continue
+
+        t1, t2 = _run_tangents(run)
+        cubics = _fit_cubic(run, t1, t2, tol)
+        sub_segs: list[Segment] = []
+        for _, c1, c2, p3 in cubics:
+            sub_segs.append(("C", float(c1[0]), float(c1[1]), float(c2[0]), float(c2[1]), float(p3[0]), float(p3[1])))
+        if sub_segs and sub_segs[-1][0] == "C":
+            last = sub_segs[-1]
+            sub_segs[-1] = ("C", last[1], last[2], last[3], last[4], float(sub_end[0]), float(sub_end[1]))
+        collapsed = collapse_straight_cubics(
+            (("M", float(sub[0][0]), float(sub[0][1])),) + tuple(sub_segs),
+            straight_tol=straight_tol,
+        )
+        all_segs.extend(collapsed[1:])
+
+    return all_segs if all_segs else [("L", float(p_end[0]), float(p_end[1]))]
 
 
 def _fit_closed_chain(
@@ -507,6 +532,8 @@ def _assemble_region_subpaths(
     for cidx, fwd in chain_refs:
         fc = fitted_chains[cidx]
         if fc["closed"]:
+            if fc.get("skip"):
+                continue
             sp = fc["sp_fwd"] if fwd else fc["sp_rev"]
             subpaths.append(sp)
         else:
@@ -593,14 +620,19 @@ def vectorize_planar(
         on_progress("fit", 0.55)
 
     fitted_chains: list[dict[str, Any]] = []
+    min_loop_area = max(18.0, 20.0 * scale * scale)
     for ch in chains:
         if cancel_token is not None and getattr(cancel_token, "is_cancelled", lambda: False)():
             break
         pts = ch["pts"]
         if ch["closed"]:
+            area_c, _ = ring_area_and_perim(pts)
+            if area_c < min_loop_area:
+                fitted_chains.append({"closed": True, "skip": True, "sp_fwd": (), "sp_rev": ()})
+                continue
             sp_fwd = _fit_closed_chain(pts, grad_map, scale, curve_tol, smooth_sigma)
             sp_rev = _reverse_subpath(sp_fwd)
-            fitted_chains.append({"closed": True, "sp_fwd": sp_fwd, "sp_rev": sp_rev})
+            fitted_chains.append({"closed": True, "skip": False, "sp_fwd": sp_fwd, "sp_rev": sp_rev})
         else:
             segs_fwd = _fit_open_chain(pts, grad_map, scale, curve_tol, smooth_sigma)
             end_pt, segs_rev = _reverse_segments(pts[0], segs_fwd)

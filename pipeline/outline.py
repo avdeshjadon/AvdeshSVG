@@ -19,7 +19,7 @@ from editor.svgpath import Subpath
 
 # Tunables for contour refinement
 SHRINK_COMP = 0.42  # Taubin-style shrink-compensation factor (0 = plain Gaussian, ~0.42 = volume-preserving)
-CORNER_ANGLE_DEG = 62.0  # minimum turning angle to count as a REAL corner
+CORNER_ANGLE_DEG = 56.0  # minimum turning angle to count as a REAL corner
 FITTER_CORNER_ANGLE_DEG = 85.0  # corner angle handed to the Schneider fitter
 
 
@@ -98,14 +98,14 @@ def macro_corner_indices(
 
     t_tight = _turn_angles(ext, cum, n, max(2.0, 0.40 * min_arm))
     t1 = _turn_angles(ext, cum, n, min_arm)
-    t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 8.0 * min_arm else t1
+    t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 5.0 * min_arm else t1
     # Multi-scale confidence: true corners concentrate their turn at the vertex,
     # whereas smooth rounded caps spread their turn linearly across the arc.
     cand = np.where(
-        (t_tight >= 0.76 * corner_angle)
-        & (t_tight >= 0.58 * t1)
+        (t_tight >= 0.65 * corner_angle)
+        & (t_tight >= 0.52 * t1)
         & (t1 >= corner_angle)
-        & (t2 >= 0.70 * corner_angle)
+        & (t2 >= 0.65 * corner_angle)
     )[0]
     if cand.size == 0:
         return []
@@ -127,6 +127,61 @@ def macro_corner_indices(
                 break
         if ok:
             chosen.append(int(i))
+    return sorted(chosen)
+
+
+def open_corner_indices(
+    pts: list[tuple[float, float]],
+    corner_angle: float = CORNER_ANGLE_DEG,
+    min_arm: float = 5.0,
+) -> list[int]:
+    """Detect internal sharp corners on an open polyline (excluding endpoints 0 and n-1)."""
+    n = len(pts)
+    if n < 6:
+        return []
+    arr = np.asarray(pts, dtype=np.float64)
+    seg = np.hypot(*np.diff(arr, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(cum[-1])
+    if total < 2.5 * min_arm:
+        return []
+
+    tight_arm = max(2.0, 0.45 * min_arm)
+    cand_scores: list[tuple[float, int]] = []
+    for i in range(2, n - 2):
+        s_i = cum[i]
+        if s_i < min_arm * 0.7 or (total - s_i) < min_arm * 0.7:
+            continue
+        # Tight arm
+        j_t = min(n - 1, int(np.searchsorted(cum, s_i + tight_arm, side="left")))
+        k_t = max(0, int(np.searchsorted(cum, s_i - tight_arm, side="right")) - 1)
+        # Main arm
+        j_1 = min(n - 1, int(np.searchsorted(cum, s_i + min_arm, side="left")))
+        k_1 = max(0, int(np.searchsorted(cum, s_i - min_arm, side="right")) - 1)
+
+        def _ang(k_idx: int, j_idx: int) -> float:
+            v1 = arr[k_idx] - arr[i]
+            v2 = arr[j_idx] - arr[i]
+            l1, l2 = math.hypot(v1[0], v1[1]), math.hypot(v2[0], v2[1])
+            if l1 < 1e-6 or l2 < 1e-6:
+                return 0.0
+            dot = max(-1.0, min(1.0, float((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2))))
+            return 180.0 - math.degrees(math.acos(dot))
+
+        t_tight = _ang(k_t, j_t)
+        t1 = _ang(k_1, j_1)
+        if t_tight >= 0.65 * corner_angle and t1 >= corner_angle and t_tight >= 0.52 * t1:
+            score = (0.5 * t_tight + 0.5 * t1) * min(1.5, t_tight / max(t1, 1e-6))
+            cand_scores.append((score, i))
+
+    if not cand_scores:
+        return []
+    cand_scores.sort(key=lambda x: -x[0])
+    nms_arm = max(2.5, 0.55 * min_arm)
+    chosen: list[int] = []
+    for _, idx in cand_scores:
+        if all(abs(cum[idx] - cum[c]) >= nms_arm for c in chosen):
+            chosen.append(idx)
     return sorted(chosen)
 
 
