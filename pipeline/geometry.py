@@ -513,8 +513,8 @@ def _refine_subpaths_adaptive(
         local_tol = curve_tol * 0.70 * scale_boost
         fair_passes = 4
     else:
-        local_tol = curve_tol * 1.10 * scale_boost
-        fair_passes = 6
+        local_tol = curve_tol * 1.15 * scale_boost
+        fair_passes = 8
 
     straight_tol = max(0.40, 0.60 * scale_boost)
     min_arm = max(3.5, 4.5 * scale_boost)
