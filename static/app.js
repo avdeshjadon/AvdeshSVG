@@ -473,6 +473,21 @@
     if (fraction != null) els.progressFill.style.width = `${Math.max(4, Math.min(100, fraction * 100))}%`;
   }
 
+  function reconcilePreviewSvg(svgText) {
+    const svg = $('#live-preview-svg');
+    if (!svg || !svgText) return;
+    const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+    const root = doc.documentElement;
+    if (!root || root.tagName.toLowerCase() !== 'svg') return;
+    const vb = root.getAttribute('viewBox');
+    if (vb) svg.setAttribute('viewBox', vb);
+    const frag = document.createDocumentFragment();
+    for (const node of Array.from(root.children)) {
+      frag.appendChild(document.importNode(node, true));
+    }
+    svg.replaceChildren(frag);
+  }
+
   function handleStreamEvent(ev) {
     if (ev.type === 'status') {
       updateProgress(ev.message || ev.stage || 'Working…', null, null);
@@ -488,7 +503,11 @@
         svg.insertAdjacentHTML('beforeend', ev.items.join(''));
       }
       updateProgress(null, `${ev.count || 0} paths`, Math.min(0.92, 0.16 + (ev.count || 0) * 0.002));
+    } else if (ev.type === 'reconcile') {
+      reconcilePreviewSvg(ev.svg);
+      updateProgress('Reconciled vector geometry…', `${ev.path_count || 0} paths`, 0.95);
     } else if (ev.type === 'done') {
+      if (ev.svg) reconcilePreviewSvg(ev.svg);
       updateProgress('Preparing editable document…', `${ev.path_count || 0} paths`, 0.98);
     } else if (ev.type === 'error') {
       throw new Error(ev.detail || 'Conversion failed.');

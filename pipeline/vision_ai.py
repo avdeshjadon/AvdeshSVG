@@ -13,20 +13,27 @@ from pipeline.analyzer import ImageProfile
 
 
 def split_rgb_and_alpha(image: Image.Image) -> tuple[Image.Image, Image.Image | None]:
-    """Return (RGB composited onto white, crisp alpha mask if image has transparency)."""
+    """Return (RGB with unblended foreground colors, alpha channel if transparent).
+
+    Semi-transparent pixels (0 < alpha < 255) keep their true RGB instead of
+    being pre-blended onto white; only fully transparent pixels (alpha == 0)
+    are filled with white so hidden background RGB does not bleed during denoising.
+    """
     has_alpha = image.mode in ("RGBA", "LA", "PA") or "transparency" in image.info
     if not has_alpha:
         return image.convert("RGB"), None
 
     rgba = image.convert("RGBA")
-    alpha = rgba.getchannel("A")
-    alpha_np = np.asarray(alpha, dtype=np.uint8)
+    rgba_np = np.array(rgba, dtype=np.uint8, copy=True)
+    alpha_np = rgba_np[:, :, 3]
     if int(alpha_np.min()) >= 250:
         return rgba.convert("RGB"), None
 
-    white = Image.new("RGB", rgba.size, (255, 255, 255))
-    white.paste(rgba, mask=alpha)
-    return white, alpha
+    transparent_mask = alpha_np == 0
+    if np.any(transparent_mask):
+        rgba_np[transparent_mask, :3] = 255
+
+    return Image.fromarray(rgba_np[:, :, :3], mode="RGB"), Image.fromarray(alpha_np, mode="L")
 
 
 def _select_compute_device() -> torch.device:
@@ -125,10 +132,18 @@ def preprocess_with_vision_ai(
     cleaned_rgb = Image.fromarray(out_np, mode="RGB")
 
     if alpha is not None:
-        # Threshold upscaled alpha cleanly so transparent edges have no white fringe
-        alpha_np = np.where(np.asarray(alpha, dtype=np.uint8) >= 128, 255, 0).astype(np.uint8)
+        alpha_np = np.asarray(alpha, dtype=np.uint8)
+        max_alpha = int(alpha_np.max())
+        if max_alpha <= 8:
+            out_alpha = np.zeros_like(alpha_np)
+        elif max_alpha >= 240:
+            # 50% coverage threshold preserves 1px antialiased strokes without white haloing
+            out_alpha = np.where(alpha_np >= 128, 255, 0).astype(np.uint8)
+        else:
+            # Purely semi-transparent image: preserve visible regions above noise floor
+            out_alpha = np.where(alpha_np > 8, 255, 0).astype(np.uint8)
         cleaned_rgba = cleaned_rgb.convert("RGBA")
-        cleaned_rgba.putalpha(Image.fromarray(alpha_np, mode="L"))
+        cleaned_rgba.putalpha(Image.fromarray(out_alpha, mode="L"))
         return cleaned_rgba, str(device)
 
     return cleaned_rgb.convert("RGBA"), str(device)

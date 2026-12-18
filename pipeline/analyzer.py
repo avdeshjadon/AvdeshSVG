@@ -1,8 +1,9 @@
-"""Automatic image complexity analyzer for adaptive hybrid vectorization."""
+"""Automatic image complexity analyzer and configurable quality profiles."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 from PIL import Image, ImageFilter
@@ -10,9 +11,9 @@ from PIL import Image, ImageFilter
 
 @dataclass(frozen=True)
 class ImageProfile:
-    """Measured visual characteristics used to tune downstream stages automatically."""
+    """Measured visual characteristics and configurable vectorization parameters."""
 
-    kind: str  # "logo" | "illustration" | "artwork"
+    kind: str  # "logo" | "line_art" | "illustration" | "artwork"
     width: int
     height: int
     upscale_factor: int
@@ -26,16 +27,129 @@ class ImageProfile:
     splice_threshold: int
     simplify: float | None
     max_colors: int | None
+    curve_tol: float = 0.55
+    delta_e_threshold: float = 3.0
+    min_speckle_area: float = 4.0
+    speckle_contrast_de: float = 12.0
+    fit_primitives: bool = True
 
 
-def analyze_image(rgb: Image.Image) -> ImageProfile:
-    """Inspect image resolution, flatness, and color richness without user input."""
+PROFILE_NAMES = ("logo", "line_art", "illustration", "artwork")
+
+
+def _build_profile(
+    kind: str,
+    w: int,
+    h: int,
+    upscale_factor: int,
+    is_low_res: bool,
+) -> ImageProfile:
+    area_scale = upscale_factor * upscale_factor
+
+    if kind == "logo":
+        return ImageProfile(
+            kind="logo",
+            width=w,
+            height=h,
+            upscale_factor=upscale_factor,
+            bilateral_passes=1 if is_low_res else 0,
+            sigma_color=0.04,
+            filter_speckle=6 * area_scale,
+            color_precision=6,
+            layer_difference=22,
+            corner_threshold=45,
+            length_threshold=3.5,
+            splice_threshold=45,
+            simplify=None,
+            max_colors=24 if is_low_res else None,
+            curve_tol=0.6,
+            delta_e_threshold=3.5,
+            min_speckle_area=4.0 * area_scale,
+            speckle_contrast_de=10.0,
+            fit_primitives=True,
+        )
+
+    if kind == "line_art":
+        return ImageProfile(
+            kind="line_art",
+            width=w,
+            height=h,
+            upscale_factor=upscale_factor,
+            bilateral_passes=0,  # Never blur thin 1-2px strokes
+            sigma_color=0.03,
+            filter_speckle=2 * area_scale,
+            color_precision=7,
+            layer_difference=18,
+            corner_threshold=45,
+            length_threshold=2.5,
+            splice_threshold=45,
+            simplify=None,
+            max_colors=None,
+            curve_tol=0.4,
+            delta_e_threshold=2.5,
+            min_speckle_area=1.5 * area_scale,
+            speckle_contrast_de=5.0,
+            fit_primitives=True,
+        )
+
+    if kind == "illustration":
+        return ImageProfile(
+            kind="illustration",
+            width=w,
+            height=h,
+            upscale_factor=upscale_factor,
+            bilateral_passes=1 if is_low_res else 0,
+            sigma_color=0.04,
+            filter_speckle=3 * area_scale,
+            color_precision=7,
+            layer_difference=14,
+            corner_threshold=45,
+            length_threshold=2.8,
+            splice_threshold=45,
+            simplify=None,
+            max_colors=None,
+            curve_tol=0.4,
+            delta_e_threshold=1.8,
+            min_speckle_area=2.0 * area_scale,
+            speckle_contrast_de=10.0,
+            fit_primitives=True,
+        )
+
+    # artwork
+    return ImageProfile(
+        kind="artwork",
+        width=w,
+        height=h,
+        upscale_factor=upscale_factor,
+        bilateral_passes=0,
+        sigma_color=0.04,
+        filter_speckle=4 * area_scale,
+        color_precision=7,
+        layer_difference=14,
+        corner_threshold=45,
+        length_threshold=2.8,
+        splice_threshold=45,
+        simplify=None,
+        max_colors=None,
+        curve_tol=0.45,
+        delta_e_threshold=2.2,
+        min_speckle_area=2.5 * area_scale,
+        speckle_contrast_de=14.0,
+        fit_primitives=False,
+    )
+
+
+def analyze_image(
+    rgb: Image.Image,
+    profile_name: str | None = None,
+    overrides: dict[str, Any] | None = None,
+) -> ImageProfile:
+    """Inspect image structure and build an adaptive or user-specified profile."""
     w, h = rgb.size
     max_dim = max(w, h)
 
     probe = rgb.copy()
     probe.thumbnail((256, 256), resample=Image.Resampling.BILINEAR)
-    # Lightly suppress JPEG block noise before measuring true structural complexity
     probe_smooth = probe.filter(ImageFilter.MedianFilter(size=3))
     arr = np.asarray(probe_smooth, dtype=np.int16)
 
@@ -46,62 +160,30 @@ def analyze_image(rgb: Image.Image) -> ImageProfile:
     quant = (arr // 24).reshape(-1, 3)
     unique_bins = int(np.unique(quant, axis=0).shape[0])
 
-    if max_dim <= 1024:
-        upscale_factor = 2
-    else:
-        upscale_factor = 1
+    # Detect monochrome / duotone line art (high background flatness + low chroma + thin dark strokes)
+    raw_arr = np.asarray(probe, dtype=np.int16)
+    chroma = raw_arr.max(axis=2) - raw_arr.min(axis=2)
+    low_chroma_ratio = float((chroma <= 24).mean())
+    dark_stroke_ratio = float((raw_arr.mean(axis=2) < 120).mean())
 
+    upscale_factor = 2 if max_dim < 900 else 1
     is_low_res = max_dim < 600
 
-    if flat_ratio >= 0.78 and unique_bins <= 55:
-        return ImageProfile(
-            kind="logo",
-            width=w,
-            height=h,
-            upscale_factor=upscale_factor,
-            bilateral_passes=2 if is_low_res else 0,
-            sigma_color=0.05 if is_low_res else 0.03,
-            filter_speckle=14 if is_low_res else 6,
-            color_precision=5 if is_low_res else 7,
-            layer_difference=26 if is_low_res else 14,
-            corner_threshold=45,
-            length_threshold=3.5,
-            splice_threshold=45,
-            simplify=0.25 if is_low_res else None,
-            max_colors=16 if is_low_res else None,
-        )
+    if profile_name and profile_name in PROFILE_NAMES:
+        chosen = profile_name
+    elif low_chroma_ratio >= 0.92 and 0.005 <= dark_stroke_ratio <= 0.25 and unique_bins <= 35:
+        chosen = "line_art"
+    elif flat_ratio >= 0.78 and unique_bins <= 55:
+        chosen = "logo"
+    elif flat_ratio >= 0.50 and unique_bins <= 220:
+        chosen = "illustration"
+    else:
+        chosen = "artwork"
 
-    if flat_ratio >= 0.50 and unique_bins <= 180:
-        return ImageProfile(
-            kind="illustration",
-            width=w,
-            height=h,
-            upscale_factor=upscale_factor,
-            bilateral_passes=2 if is_low_res else 0,
-            sigma_color=0.05 if is_low_res else 0.03,
-            filter_speckle=12 if is_low_res else 4,
-            color_precision=5 if is_low_res else 7,
-            layer_difference=24 if is_low_res else 12,
-            corner_threshold=45,
-            length_threshold=2.8,
-            splice_threshold=45,
-            simplify=0.25 if is_low_res else None,
-            max_colors=24 if is_low_res else None,
-        )
-
-    return ImageProfile(
-        kind="artwork",
-        width=w,
-        height=h,
-        upscale_factor=upscale_factor,
-        bilateral_passes=1 if is_low_res else 0,
-        sigma_color=0.04,
-        filter_speckle=6 if is_low_res else 5,
-        color_precision=7,
-        layer_difference=12,
-        corner_threshold=45,
-        length_threshold=2.8,
-        splice_threshold=45,
-        simplify=None,
-        max_colors=None,
-    )
+    prof = _build_profile(chosen, w, h, upscale_factor, is_low_res)
+    if overrides:
+        valid_fields = {f for f in ImageProfile.__dataclass_fields__ if f not in ("width", "height")}
+        clean_overrides = {k: v for k, v in overrides.items() if k in valid_fields and v is not None}
+        if clean_overrides:
+            prof = replace(prof, **clean_overrides)
+    return prof

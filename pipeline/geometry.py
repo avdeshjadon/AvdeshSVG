@@ -1,22 +1,29 @@
-"""SVG geometry post-processing: micro-speckle pruning, Douglas-Peucker +
-corner-aware Catmull-Rom cubic Bezier smoothing, primitive recognition
-(<circle>, <rect>), viewBox normalization, and palette extraction.
+"""Phase 2 SVG geometry & perceptual color refinement pipeline.
+
+Reuses existing editor engines:
+- editor.color (CIELAB & CIEDE2000 perceptual color optimization)
+- editor.curves (Schneider-style cubic Bezier curve fitting)
+- editor.svgpath (SVG path parsing, flattening, and serialization)
 """
 
 from __future__ import annotations
 
 import math
 import re
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass
+from typing import Any
+
+from editor.color import delta_e_2000, normalize_hex, parse_color, rgb_to_lab
+from editor.curves import fit_ring_subpath, polyline_to_ring
+from editor.svgpath import Subpath, flatten_subpath, parse_path, serialize_path
+from pipeline.analyzer import ImageProfile
 
 SVG_PATTERN = re.compile(r"<svg\b.*?</svg>", re.DOTALL | re.IGNORECASE)
 PATH_TAG_PATTERN = re.compile(r"<path\b[^>]*?/?>", re.IGNORECASE)
 D_ATTR_PATTERN = re.compile(r'\bd="([^"]+)"', re.IGNORECASE)
 FILL_ATTR_PATTERN = re.compile(r'\bfill="([^"]+)"', re.IGNORECASE)
 TRANSFORM_ATTR_PATTERN = re.compile(r'\btransform="[^"]+"', re.IGNORECASE)
-CMD_TOKEN_PATTERN = re.compile(
-    r"[MmLlHhVvCcSsQqTtAaZz]|-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?"
-)
-NUM_PATTERN = re.compile(r"-?(?:\d+\.?\d*|\.\d+)")
 FILL_HEX_PATTERN = re.compile(r'fill="(#[0-9a-fA-F]{3,8})"', re.IGNORECASE)
 
 
@@ -31,356 +38,397 @@ def extract_svg(raw_output: str) -> str:
     raise ValueError("Vectorizer output did not contain a valid <svg>...</svg> block.")
 
 
-def _parse_subpaths(d_attr: str) -> list[tuple[list[tuple[float, float]], bool]] | None:
-    """Parse d attribute into a list of (points, is_closed) subpaths.
-    Returns None if unsupported commands (A, Q, S, T) are present.
-    """
-    tokens = CMD_TOKEN_PATTERN.findall(d_attr)
-    if not tokens:
-        return None
-
-    subpaths: list[tuple[list[tuple[float, float]], bool]] = []
-    pts: list[tuple[float, float]] = []
-    closed = False
-    cx, cy = 0.0, 0.0
-    sx, sy = 0.0, 0.0
-    idx = 0
-    cmd = ""
-
-    while idx < len(tokens):
-        tok = tokens[idx]
-        if tok.isalpha():
-            cmd = tok
-            idx += 1
-            if cmd in ("Z", "z"):
-                closed = True
-                cx, cy = sx, sy
-                if pts:
-                    subpaths.append((pts, True))
-                    pts = []
-                closed = False
-            continue
-
-        if cmd == "M":
-            if pts:
-                subpaths.append((pts, closed))
-                pts = []
-                closed = False
-            cx, cy = float(tokens[idx]), float(tokens[idx + 1])
-            sx, sy = cx, cy
-            pts.append((cx, cy))
-            idx += 2
-            cmd = "L"
-        elif cmd == "m":
-            if pts:
-                subpaths.append((pts, closed))
-                pts = []
-                closed = False
-            cx += float(tokens[idx])
-            cy += float(tokens[idx + 1])
-            sx, sy = cx, cy
-            pts.append((cx, cy))
-            idx += 2
-            cmd = "l"
-        elif cmd == "L":
-            cx, cy = float(tokens[idx]), float(tokens[idx + 1])
-            pts.append((cx, cy))
-            idx += 2
-        elif cmd == "l":
-            cx += float(tokens[idx])
-            cy += float(tokens[idx + 1])
-            pts.append((cx, cy))
-            idx += 2
-        elif cmd == "H":
-            cx = float(tokens[idx])
-            pts.append((cx, cy))
-            idx += 1
-        elif cmd == "h":
-            cx += float(tokens[idx])
-            pts.append((cx, cy))
-            idx += 1
-        elif cmd == "V":
-            cy = float(tokens[idx])
-            pts.append((cx, cy))
-            idx += 1
-        elif cmd == "v":
-            cy += float(tokens[idx])
-            pts.append((cx, cy))
-            idx += 1
-        elif cmd == "C":
-            x1, y1 = float(tokens[idx]), float(tokens[idx + 1])
-            x2, y2 = float(tokens[idx + 2]), float(tokens[idx + 3])
-            x3, y3 = float(tokens[idx + 4]), float(tokens[idx + 5])
-            mx = 0.125 * cx + 0.375 * x1 + 0.375 * x2 + 0.125 * x3
-            my = 0.125 * cy + 0.375 * y1 + 0.375 * y2 + 0.125 * y3
-            pts.append((mx, my))
-            pts.append((x3, y3))
-            cx, cy = x3, y3
-            idx += 6
-        elif cmd == "c":
-            x1, y1 = cx + float(tokens[idx]), cy + float(tokens[idx + 1])
-            x2, y2 = cx + float(tokens[idx + 2]), cy + float(tokens[idx + 3])
-            x3, y3 = cx + float(tokens[idx + 4]), cy + float(tokens[idx + 5])
-            mx = 0.125 * cx + 0.375 * x1 + 0.375 * x2 + 0.125 * x3
-            my = 0.125 * cy + 0.375 * y1 + 0.375 * y2 + 0.125 * y3
-            pts.append((mx, my))
-            pts.append((x3, y3))
-            cx, cy = x3, y3
-            idx += 6
-        else:
-            return None
-
-    if pts:
-        subpaths.append((pts, closed))
-    return subpaths if subpaths else None
-
-
-def _douglas_peucker(pts: list[tuple[float, float]], epsilon: float) -> list[tuple[float, float]]:
-    if len(pts) <= 2:
-        return pts
-
-    x1, y1 = pts[0]
-    x2, y2 = pts[-1]
-    dx = x2 - x1
-    dy = y2 - y1
-    seg_len_sq = dx * dx + dy * dy
-
-    max_dist_sq = -1.0
-    max_idx = 0
-    for i in range(1, len(pts) - 1):
-        px, py = pts[i]
-        if seg_len_sq < 1e-9:
-            dist_sq = (px - x1) ** 2 + (py - y1) ** 2
-        else:
-            t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / seg_len_sq))
-            proj_x = x1 + t * dx
-            proj_y = y1 + t * dy
-            dist_sq = (px - proj_x) ** 2 + (py - proj_y) ** 2
-        if dist_sq > max_dist_sq:
-            max_dist_sq = dist_sq
-            max_idx = i
-
-    if max_dist_sq > epsilon * epsilon:
-        left = _douglas_peucker(pts[: max_idx + 1], epsilon)
-        right = _douglas_peucker(pts[max_idx:], epsilon)
-        return left[:-1] + right
-    return [pts[0], pts[-1]]
-
-
-def _simplify_closed(pts: list[tuple[float, float]], epsilon: float) -> list[tuple[float, float]]:
-    """Simplify a closed polygon while preserving corners and removing staircase jitter."""
-    # Deduplicate consecutive identical points
-    dedup: list[tuple[float, float]] = []
-    for p in pts:
-        if not dedup or math.hypot(p[0] - dedup[-1][0], p[1] - dedup[-1][1]) > 0.25:
-            dedup.append(p)
-    if len(dedup) > 1 and math.hypot(dedup[0][0] - dedup[-1][0], dedup[0][1] - dedup[-1][1]) < 0.25:
-        dedup.pop()
-    if len(dedup) < 4:
-        return dedup
-
-    # Split at furthest point from pts[0] so DP handles closed loops cleanly
-    x0, y0 = dedup[0]
-    far_idx = max(range(1, len(dedup)), key=lambda i: (dedup[i][0] - x0) ** 2 + (dedup[i][1] - y0) ** 2)
-    part1 = _douglas_peucker(dedup[: far_idx + 1], epsilon)
-    part2 = _douglas_peucker(dedup[far_idx:] + [dedup[0]], epsilon)
-    combined = part1[:-1] + part2[:-1]
-    return combined if len(combined) >= 3 else dedup
-
-
-def _is_sharp_corner(p_prev: tuple[float, float], p_curr: tuple[float, float], p_next: tuple[float, float]) -> bool:
-    v1x, v1y = p_curr[0] - p_prev[0], p_curr[1] - p_prev[1]
-    v2x, v2y = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
-    n1 = math.hypot(v1x, v1y)
-    n2 = math.hypot(v2x, v2y)
-    if n1 < 1e-6 or n2 < 1e-6:
-        return False
-    cos_theta = max(-1.0, min(1.0, (v1x * v2x + v1y * v2y) / (n1 * n2)))
-    # Interior angle < ~115 degrees -> keep crisp corner
-    return cos_theta < 0.35
-
-
-def _smooth_non_corners(
-    pts: list[tuple[float, float]],
-    corners: list[bool],
-    iterations: int = 3,
-) -> list[tuple[float, float]]:
-    """Apply corner-pinned Laplacian smoothing to eliminate 2-4px contour wobble."""
+def _ring_area_and_perim(pts: list[tuple[float, float]]) -> tuple[float, float]:
     n = len(pts)
-    if n < 5:
-        return pts
-    curr = list(pts)
-    for _ in range(iterations):
-        nxt = list(curr)
-        for i in range(n):
-            if corners[i]:
-                continue
-            px, py = curr[(i - 1) % n]
-            cx, cy = curr[i]
-            nx, ny = curr[(i + 1) % n]
-            nxt[i] = (0.25 * px + 0.5 * cx + 0.25 * nx, 0.25 * py + 0.5 * cy + 0.25 * ny)
-        curr = nxt
-    return curr
-
-
-def _fit_smooth_subpath(
-    pts: list[tuple[float, float]],
-    closed: bool,
-    epsilon: float,
-) -> str:
-    """Convert simplified points into corner-aware Catmull-Rom cubic Bezier SVG commands."""
-    if not closed or len(pts) < 4:
-        cmds = [f"M{pts[0][0]:.2f},{pts[0][1]:.2f}"]
-        for x, y in pts[1:]:
-            cmds.append(f"L{x:.2f},{y:.2f}")
-        if closed:
-            cmds.append("Z")
-        return "".join(cmds)
-
-    simp = _simplify_closed(pts, epsilon=epsilon)
-    n = len(simp)
     if n < 3:
-        return ""
-
-    corners = [_is_sharp_corner(simp[(i - 1) % n], simp[i], simp[(i + 1) % n]) for i in range(n)]
-    simp = _smooth_non_corners(simp, corners, iterations=3)
-
-    cmds = [f"M{simp[0][0]:.2f},{simp[0][1]:.2f}"]
-    tension = 6.0  # Standard Catmull-Rom 1/6 factor
-
-    for i in range(n):
-        p0 = simp[(i - 1) % n]
-        p1 = simp[i]
-        p2 = simp[(i + 1) % n]
-        p3 = simp[(i + 2) % n]
-
-        if corners[i] and corners[(i + 1) % n]:
-            cmds.append(f"L{p2[0]:.2f},{p2[1]:.2f}")
-            continue
-
-        if corners[i]:
-            c1x, c1y = p1[0] + (p2[0] - p1[0]) / 3.0, p1[1] + (p2[1] - p1[1]) / 3.0
-        else:
-            c1x = p1[0] + (p2[0] - p0[0]) / tension
-            c1y = p1[1] + (p2[1] - p0[1]) / tension
-
-        if corners[(i + 1) % n]:
-            c2x, c2y = p2[0] - (p2[0] - p1[0]) / 3.0, p2[1] - (p2[1] - p1[1]) / 3.0
-        else:
-            c2x = p2[0] - (p3[0] - p1[0]) / tension
-            c2y = p2[1] - (p3[1] - p1[1]) / tension
-
-        cmds.append(f"C{c1x:.2f},{c1y:.2f},{c2x:.2f},{c2y:.2f},{p2[0]:.2f},{p2[1]:.2f}")
-
-    cmds.append("Z")
-    return "".join(cmds)
-
-
-def _polygon_area(pts: list[tuple[float, float]]) -> float:
-    area = 0.0
-    n = len(pts)
+        return 0.0, 0.0
+    area2 = 0.0
+    perim = 0.0
     for i in range(n):
         x1, y1 = pts[i]
         x2, y2 = pts[(i + 1) % n]
-        area += x1 * y2 - x2 * y1
-    return abs(area) * 0.5
+        area2 += x1 * y2 - x2 * y1
+        perim += math.hypot(x2 - x1, y2 - y1)
+    return abs(area2) * 0.5, perim
+
+
+def _ring_bbox(pts: list[tuple[float, float]]) -> tuple[float, float, float, float]:
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    return min(xs), min(ys), max(xs), max(ys)
 
 
 def _try_convert_primitive(
     pts: list[tuple[float, float]],
     fill: str,
+    area: float,
 ) -> str | None:
-    """Convert near-exact circular or rectangular closed subpath into <circle> or <rect>."""
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
+    """Convert high-confidence circular or rectangular closed subpath into <circle> or <rect>."""
+    if len(pts) < 4 or area < 16.0:
+        return None
+    min_x, min_y, max_x, max_y = _ring_bbox(pts)
     w = max_x - min_x
     h = max_y - min_y
     if min(w, h) < 8.0:
         return None
 
-    if abs(w - h) / max(w, h) < 0.04:
+    # Circle check (strict 3.5% radial deviation)
+    if abs(w - h) / max(w, h) < 0.035:
         cx = (min_x + max_x) * 0.5
         cy = (min_y + max_y) * 0.5
         r = (w + h) * 0.25
         max_dev = max(abs(math.hypot(px - cx, py - cy) - r) for px, py in pts)
-        if max_dev / r < 0.045:
+        if max_dev / r < 0.035:
             return f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" fill="{fill}"/>'
 
+    # Axis-aligned rectangle check (strict 97% area fill & 1.5px perimeter tolerance)
     tol = max(1.5, 0.02 * min(w, h))
     on_perimeter = all(
         min(abs(px - min_x), abs(px - max_x), abs(py - min_y), abs(py - max_y)) <= tol
         for px, py in pts
     )
-    if on_perimeter and _polygon_area(pts) >= 0.96 * w * h:
+    if on_perimeter and area >= 0.97 * w * h:
         return f'<rect x="{min_x:.2f}" y="{min_y:.2f}" width="{w:.2f}" height="{h:.2f}" fill="{fill}"/>'
 
     return None
 
 
-def _is_micro_speckle(d_attr: str, min_span: float = 2.0) -> bool:
-    """Return True if a path's coordinate bounding span is smaller than min_span."""
-    nums = [float(x) for x in NUM_PATTERN.findall(d_attr)]
-    if len(nums) < 4:
-        return True
-    xs = nums[0::2]
-    ys = nums[1::2]
-    if not xs or not ys:
-        return True
-    return (max(xs) - min(xs)) < min_span and (max(ys) - min(ys)) < min_span
+@dataclass
+class _PathItem:
+    tag_str: str
+    d_attr: str
+    fill: str
+    subpaths: tuple[Subpath, ...]
+    rings: list[list[tuple[float, float]]]
+    area: float
+    perim: float
+    bbox: tuple[float, float, float, float]
+    has_transform: bool
+    extra_attrs: str = ""
 
 
-def polish_svg(svg: str, width: int, height: int) -> tuple[str, list[str], int]:
-    """Prune micro-paths, smooth staircases into cubic Beziers, upgrade primitives,
-    normalize viewBox, and extract palette.
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1].lower()
+
+
+def _format_extra_attrs(merged: dict[str, str]) -> str:
+    parts: list[str] = []
+    for key in ("fill-rule", "opacity", "fill-opacity", "transform"):
+        val = merged.get(key)
+        if val:
+            parts.append(f'{key}="{val}"')
+    return (" " + " ".join(parts)) if parts else ""
+
+
+def _collect_svg_paths(svg: str) -> list[tuple[str, dict[str, str]]]:
+    """Walk SVG tree in document order, resolving inherited <g> attributes."""
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return [(tag, {}) for tag in PATH_TAG_PATTERN.findall(svg)]
+
+    collected: list[tuple[str, dict[str, str]]] = []
+    inherit_keys = ("fill", "fill-rule", "opacity", "fill-opacity", "transform")
+
+    def walk(elem: ET.Element, inherited: dict[str, str]) -> None:
+        tag = _local_tag(elem.tag)
+        merged = dict(inherited)
+        for k in inherit_keys:
+            v = elem.attrib.get(k)
+            if v is not None:
+                if k == "transform" and merged.get("transform"):
+                    merged[k] = f'{merged["transform"]} {v}'
+                else:
+                    merged[k] = v
+
+        if tag == "g":
+            for child in elem:
+                walk(child, merged)
+            return
+
+        if tag == "path":
+            d_attr = elem.attrib.get("d", "")
+            if not d_attr:
+                return
+            fill_val = merged.get("fill") or "#000000"
+            extra = _format_extra_attrs(merged)
+            tag_str = f'<path d="{d_attr}" fill="{fill_val}"{extra}/>'
+            collected.append((tag_str, merged))
+            return
+
+        if tag == "rect":
+            # Convert <rect> into a <path> item so it participates in color/area tracking
+            try:
+                x = float(elem.attrib.get("x", "0"))
+                y = float(elem.attrib.get("y", "0"))
+                w = float(elem.attrib.get("width", "0"))
+                h = float(elem.attrib.get("height", "0"))
+            except ValueError:
+                return
+            if w <= 0 or h <= 0:
+                return
+            d_attr = f"M{x:g} {y:g} L{x + w:g} {y:g} L{x + w:g} {y + h:g} L{x:g} {y + h:g} Z"
+            fill_val = merged.get("fill") or "#000000"
+            extra = _format_extra_attrs(merged)
+            tag_str = f'<path d="{d_attr}" fill="{fill_val}"{extra}/>'
+            collected.append((tag_str, merged))
+
+    for child in root:
+        walk(child, {})
+    return collected
+
+
+def _parse_path_item(tag_str: str, merged_attrs: dict[str, str] | None = None) -> _PathItem | None:
+    d_match = D_ATTR_PATTERN.search(tag_str)
+    if not d_match:
+        return None
+    d_attr = d_match.group(1)
+    fill_match = FILL_ATTR_PATTERN.search(tag_str)
+    raw_fill = fill_match.group(1) if fill_match else "#000000"
+    if raw_fill.lower() == "none":
+        return None
+    fill = normalize_hex(raw_fill) or raw_fill
+    has_transform = TRANSFORM_ATTR_PATTERN.search(tag_str) is not None
+    extra_attrs = _format_extra_attrs(merged_attrs) if merged_attrs else ""
+
+    try:
+        subpaths = parse_path(d_attr)
+    except Exception:
+        return None
+    if not subpaths:
+        return None
+
+    rings: list[list[tuple[float, float]]] = []
+    areas: list[float] = []
+    total_perim = 0.0
+    min_x = min_y = float("inf")
+    max_x = max_y = float("-inf")
+
+    for sp in subpaths:
+        flat = flatten_subpath(sp, tol=0.15)
+        ring = polyline_to_ring(flat) if len(flat) >= 3 else list(flat)
+        if not ring:
+            continue
+        rings.append(ring)
+        a, per = _ring_area_and_perim(ring)
+        areas.append(a)
+        total_perim += per
+        bx0, by0, bx1, by1 = _ring_bbox(ring)
+        min_x = min(min_x, bx0)
+        min_y = min(min_y, by0)
+        max_x = max(max_x, bx1)
+        max_y = max(max_y, by1)
+
+    if not rings:
+        return None
+
+    # Largest ring is outer contour; subsequent rings are holes (for area estimation)
+    areas_sorted = sorted(areas, reverse=True)
+    net_area = max(0.0, areas_sorted[0] - sum(areas_sorted[1:])) if len(areas_sorted) > 1 else areas_sorted[0]
+    if net_area <= 0.0 and len(areas_sorted) > 1:
+        net_area = sum(areas_sorted)
+
+    return _PathItem(
+        tag_str=tag_str,
+        d_attr=d_attr,
+        fill=fill,
+        subpaths=subpaths,
+        rings=rings,
+        area=net_area,
+        perim=total_perim,
+        bbox=(min_x, min_y, max_x, max_y),
+        has_transform=has_transform,
+        extra_attrs=extra_attrs,
+    )
+
+
+def _optimize_colors_ciede2000(
+    items: list[_PathItem],
+    delta_e_threshold: float,
+) -> dict[str, str]:
+    """Area-weighted greedy CIEDE2000 color unification."""
+    if delta_e_threshold <= 0.0 or len(items) <= 1:
+        return {}
+
+    area_by_color: dict[str, float] = {}
+    for it in items:
+        area_by_color[it.fill] = area_by_color.get(it.fill, 0.0) + max(it.area, 1.0)
+
+    # Sort descending by area so dominant colors anchor clusters
+    ordered = sorted(area_by_color.keys(), key=lambda c: -area_by_color[c])
+    anchors: list[tuple[str, tuple[float, float, float]]] = []
+    remap: dict[str, str] = {}
+
+    for col in ordered:
+        parsed = parse_color(col)
+        if parsed is None:
+            continue
+        lab = rgb_to_lab(parsed[:3])
+        best_anchor: str | None = None
+        best_de = delta_e_threshold
+        for a_col, a_lab in anchors:
+            de = delta_e_2000(lab, a_lab)
+            if de <= best_de:
+                best_de = de
+                best_anchor = a_col
+        if best_anchor is not None:
+            remap[col] = best_anchor
+        else:
+            anchors.append((col, lab))
+            remap[col] = col
+
+    return remap
+
+
+def _subpath_within_bbox(
+    subpath: Subpath,
+    bbox: tuple[float, float, float, float],
+    margin: float,
+) -> bool:
+    min_x, min_y, max_x, max_y = bbox
+    x0, y0, x1, y1 = min_x - margin, min_y - margin, max_x + margin, max_y + margin
+    for seg in subpath:
+        cmd = seg[0]
+        if cmd == "Z":
+            continue
+        coords = seg[1:]
+        for i in range(0, len(coords) - 1, 2):
+            cx, cy = coords[i], coords[i + 1]
+            if cx < x0 or cx > x1 or cy < y0 or cy > y1:
+                return False
+    return True
+
+
+def _refine_subpaths_adaptive(
+    item: _PathItem,
+    curve_tol: float,
+) -> tuple[Subpath, ...] | None:
+    """Apply Schneider cubic Bezier fitting with adaptive tolerance per shape scale."""
+    if curve_tol <= 0.0 or item.has_transform:
+        return None
+
+    thickness = (2.0 * item.area / item.perim) if item.perim > 1e-6 else 10.0
+    if item.area < 250.0 or thickness < 3.0:
+        local_tol = curve_tol * 0.45
+    else:
+        local_tol = curve_tol * 0.65
+
+    margin = max(2.0, 4.0 * local_tol)
+    new_subpaths: list[Subpath] = []
+    changed = False
+    for sp, ring in zip(item.subpaths, item.rings):
+        is_closed = bool(sp and sp[-1][0] == "Z")
+        if not is_closed or len(sp) < 8 or len(ring) < 6:
+            new_subpaths.append(sp)
+            continue
+        ring_box = _ring_bbox(ring)
+        fitted = fit_ring_subpath(ring, tol=local_tol, corner_angle=35.0)
+        if fitted and len(fitted) <= int(len(sp) * 0.8) and _subpath_within_bbox(fitted, ring_box, margin):
+            new_subpaths.append(fitted)
+            changed = True
+        else:
+            new_subpaths.append(sp)
+
+    return tuple(new_subpaths) if changed else None
+
+
+def polish_svg(
+    svg: str,
+    width: int,
+    height: int,
+    profile: ImageProfile | None = None,
+) -> tuple[str, list[str], int]:
+    """Full Phase 2 SVG refinement: perceptual noise pruning, CIEDE2000 color
+    optimization, adaptive Schneider cubic Bezier fitting, primitive recognition,
+    and viewBox/palette normalization.
     """
     svg = extract_svg(svg)
 
     open_end = svg.find(">")
-    if open_end != -1:
-        tag = svg[: open_end + 1]
-        if "viewbox=" not in tag.lower():
-            tag = tag[:-1] + f' viewBox="0 0 {width} {height}">'
-        if "shape-rendering=" not in tag.lower():
-            tag = tag[:-1] + ' shape-rendering="geometricPrecision">'
-        svg = tag + svg[open_end + 1 :]
+    svg_header = svg[: open_end + 1] if open_end != -1 else f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">'
+    if "viewbox=" not in svg_header.lower():
+        svg_header = svg_header[:-1] + f' viewBox="0 0 {width} {height}">'
+    if "shape-rendering=" not in svg_header.lower():
+        svg_header = svg_header[:-1] + ' shape-rendering="geometricPrecision">'
 
-    all_paths = PATH_TAG_PATTERN.findall(svg)
-    prune_speckles = len(all_paths) > 4
-    dp_epsilon = max(1.6, 0.002 * max(width, height))
+    raw_entries = _collect_svg_paths(svg)
+    if not raw_entries:
+        empty_svg = f"{svg_header}\n</svg>"
+        return empty_svg, [], 0
 
-    def _refine_path(m: re.Match[str]) -> str:
-        tag_str = m.group(0)
-        d_match = D_ATTR_PATTERN.search(tag_str)
-        if not d_match:
-            return tag_str
-        d_attr = d_match.group(1)
-        if prune_speckles and _is_micro_speckle(d_attr):
-            return ""
-        if TRANSFORM_ATTR_PATTERN.search(tag_str):
-            return tag_str
+    parsed_items: list[_PathItem] = []
+    for tag, merged_attrs in raw_entries:
+        item = _parse_path_item(tag, merged_attrs)
+        if item is not None:
+            parsed_items.append(item)
 
-        subpaths = _parse_subpaths(d_attr)
-        if not subpaths:
-            return tag_str
+    if not parsed_items:
+        empty_svg = f"{svg_header}\n</svg>"
+        return empty_svg, [], 0
 
-        fill_match = FILL_ATTR_PATTERN.search(tag_str)
-        if len(subpaths) == 1 and subpaths[0][1] and fill_match:
-            primitive = _try_convert_primitive(subpaths[0][0], fill_match.group(1))
-            if primitive is not None:
-                return primitive
+    # Determine dominant background color for perceptual contrast check
+    bg_item = max(parsed_items, key=lambda it: it.area)
+    bg_parsed = parse_color(bg_item.fill)
+    bg_lab = rgb_to_lab(bg_parsed[:3]) if bg_parsed else (100.0, 0.0, 0.0)
 
-        return tag_str
+    min_speckle_area = profile.min_speckle_area if profile else 3.0
+    contrast_de = profile.speckle_contrast_de if profile else 10.0
+    delta_e_thresh = profile.delta_e_threshold if profile else 2.5
+    curve_tol = profile.curve_tol if profile else 0.5
+    do_primitives = profile.fit_primitives if profile else True
 
-    svg = PATH_TAG_PATTERN.sub(_refine_path, svg)
-    svg = re.sub(r"\n{2,}", "\n", svg)
+    # Stage 1: Intelligent area + perceptual-contrast noise filtering
+    kept: list[_PathItem] = []
+    prune_allowed = len(parsed_items) > 4
+    for it in parsed_items:
+        span_x = it.bbox[2] - it.bbox[0]
+        span_y = it.bbox[3] - it.bbox[1]
+        if prune_allowed and span_x < 1.5 and span_y < 1.5:
+            continue
+        if prune_allowed and it.area < min_speckle_area:
+            c_parsed = parse_color(it.fill)
+            if c_parsed is not None:
+                de = delta_e_2000(rgb_to_lab(c_parsed[:3]), bg_lab)
+                if de < contrast_de:
+                    continue
+        kept.append(it)
+
+    if not kept:
+        kept = parsed_items[:1]
+
+    # Stage 2: CIEDE2000 perceptual color unification
+    color_remap = _optimize_colors_ciede2000(kept, delta_e_thresh)
+
+    # Stage 3 & 4: Adaptive cubic Bezier fitting + high-confidence primitive recognition
+    elements: list[str] = []
+    for it in kept:
+        fill = color_remap.get(it.fill, it.fill)
+
+        if do_primitives and not it.has_transform and len(it.subpaths) == 1 and len(it.rings) == 1:
+            prim = _try_convert_primitive(it.rings[0], fill, it.area)
+            if prim is not None:
+                elements.append(prim)
+                continue
+
+        refined_sp = _refine_subpaths_adaptive(it, curve_tol)
+        if refined_sp is not None:
+            new_d = serialize_path(refined_sp)
+            elements.append(f'<path d="{new_d}" fill="{fill}"{it.extra_attrs}/>')
+        else:
+            # Update fill if color_remap unified it
+            if fill != it.fill:
+                updated_tag = FILL_ATTR_PATTERN.sub(f'fill="{fill}"', it.tag_str, count=1)
+                elements.append(updated_tag)
+            else:
+                elements.append(it.tag_str)
+
+    final_svg = f"{svg_header}\n" + "\n".join(elements) + "\n</svg>"
 
     counts: dict[str, int] = {}
-    for c in FILL_HEX_PATTERN.findall(svg):
+    for c in FILL_HEX_PATTERN.findall(final_svg):
         low = c.lower()
         counts[low] = counts.get(low, 0) + 1
     palette = [c for c, _ in sorted(counts.items(), key=lambda kv: -kv[1])][:24]
 
-    shape_count = len(re.findall(r"<(path|circle|rect|ellipse|polygon)\b", svg, re.IGNORECASE))
-    return svg, palette, shape_count
+    shape_count = len(elements)
+    return final_svg, palette, shape_count

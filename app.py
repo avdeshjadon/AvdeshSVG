@@ -5,14 +5,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import threading
+import warnings
 import webbrowser
+from io import BytesIO
 from pathlib import Path
 
+from PIL import Image, UnidentifiedImageError
 import uvicorn
-from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+import vtracer
 
 from pipeline import VectorizePipeline
 
@@ -49,6 +54,11 @@ from editor.topology import (
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 ALLOWED_CONTENT_TYPES = {"image/png", "image/jpeg", "image/webp"}
+
+MAX_UPLOAD_BYTES = int(os.environ.get("AVDESH_MAX_UPLOAD_BYTES", 20 * 1024 * 1024))
+MAX_IMAGE_PIXELS = int(os.environ.get("AVDESH_MAX_IMAGE_PIXELS", 25_000_000))
+MAX_IMAGE_DIM = int(os.environ.get("AVDESH_MAX_IMAGE_DIM", 8192))
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
 
 app = FastAPI(title="AvdeshSVG · Hybrid Vectorizer", version="2.0.0")
 
@@ -693,6 +703,11 @@ HTML_PAGE = r"""<!DOCTYPE html>
             } else if (evt.type === "paths") {
               appendLivePaths(evt.items);
               svgMeta.textContent = `Live · ${evt.count} paths · ${evt.elapsed_seconds}s`;
+            } else if (evt.type === "reconcile") {
+              currentSvg = evt.svg;
+              svgPlaceholder.style.display = "none";
+              renderFinalSvg(currentSvg);
+              svgMeta.textContent = `Reconciled · ${evt.path_count} paths`;
             } else if (evt.type === "done") {
               currentSvg = evt.svg;
               svgPlaceholder.style.display = "none";
@@ -813,8 +828,7 @@ async def status() -> JSONResponse:
     return JSONResponse({"status": "ready", "status_badge": "Engine Ready", "status_tone": "mint"})
 
 
-@app.post("/api/convert")
-async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
+async def _read_and_validate_upload(file: UploadFile) -> tuple[bytes, str, str]:
     filename = file.filename or ""
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -826,9 +840,58 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
     raw_bytes = await file.read()
     if not raw_bytes:
         raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Uploaded file exceeds maximum allowed size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MB.",
+        )
 
     try:
-        result = await asyncio.to_thread(get_pipeline().run, raw_bytes)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(BytesIO(raw_bytes)) as img:
+                w, h = img.size
+                if w <= 0 or h <= 0:
+                    raise HTTPException(status_code=400, detail="Invalid image dimensions.")
+                if w > MAX_IMAGE_DIM or h > MAX_IMAGE_DIM or (w * h) > MAX_IMAGE_PIXELS:
+                    raise HTTPException(
+                        status_code=413,
+                        detail=f"Image dimensions ({w}x{h}) exceed safety limits ({MAX_IMAGE_DIM}px / {MAX_IMAGE_PIXELS} pixels).",
+                    )
+    except HTTPException:
+        raise
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise HTTPException(status_code=413, detail=f"Image rejected by decompression-bomb guard: {exc}") from exc
+    except (UnidentifiedImageError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid or corrupted image file: {exc}") from exc
+
+    return raw_bytes, (file.content_type or "image/png"), (filename or "upload")
+
+
+def _parse_profile_params(profile: str | None, overrides: str | None) -> tuple[str | None, dict | None]:
+    prof = profile.strip().lower() if profile and profile.strip() else None
+    ov: dict | None = None
+    if overrides and overrides.strip():
+        try:
+            parsed = json.loads(overrides)
+            if isinstance(parsed, dict):
+                ov = parsed
+        except json.JSONDecodeError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid overrides JSON: {exc}") from exc
+    return prof, ov
+
+
+@app.post("/api/convert")
+async def convert_image(
+    file: UploadFile = File(...),
+    profile: str | None = Form(None),
+    overrides: str | None = Form(None),
+) -> JSONResponse:
+    raw_bytes, content_type, filename = await _read_and_validate_upload(file)
+    prof, ov = _parse_profile_params(profile, overrides)
+
+    try:
+        result = await asyncio.to_thread(get_pipeline().run, raw_bytes, prof, ov)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Conversion failed: {exc}") from exc
 
@@ -837,8 +900,8 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
             STORE.create,
             result.get("svg", ""),
             raw_bytes,
-            file.content_type or "image/png",
-            filename or "upload",
+            content_type,
+            filename,
         )
         result["session_id"] = sess.id
         result["source_url"] = f"/api/sessions/{sess.id}/source"
@@ -850,33 +913,32 @@ async def convert_image(file: UploadFile = File(...)) -> JSONResponse:
 
 
 @app.post("/api/convert/stream")
-async def convert_image_stream(file: UploadFile = File(...)) -> StreamingResponse:
-    filename = file.filename or ""
-    ext = Path(filename).suffix.lower()
-    if ext not in ALLOWED_EXTENSIONS and file.content_type not in ALLOWED_CONTENT_TYPES:
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported file format. Please upload a PNG, JPG, JPEG, or WebP image.",
-        )
-
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+async def convert_image_stream(
+    request: Request,
+    file: UploadFile = File(...),
+    profile: str | None = Form(None),
+    overrides: str | None = Form(None),
+) -> StreamingResponse:
+    raw_bytes, content_type, filename = await _read_and_validate_upload(file)
+    prof, ov = _parse_profile_params(profile, overrides)
 
     pipeline = get_pipeline()
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[str | None] = asyncio.Queue()
+    cancel_token = vtracer.CancelToken()
 
     def _produce() -> None:
         try:
-            for event in pipeline.run_stream(raw_bytes):
+            for event in pipeline.run_stream(raw_bytes, cancel_token=cancel_token, profile_name=prof, overrides=ov):
+                if cancel_token.is_cancelled():
+                    break
                 if event.get("type") == "done":
                     try:
                         sess = STORE.create(
                             event.get("svg", ""),
                             raw_bytes,
-                            file.content_type or "image/png",
-                            filename or "upload",
+                            content_type,
+                            filename,
                         )
                         event["session_id"] = sess.id
                         event["source_url"] = f"/api/sessions/{sess.id}/source"
@@ -885,19 +947,29 @@ async def convert_image_stream(file: UploadFile = File(...)) -> StreamingRespons
                         event["session_error"] = f"Could not create editing session: {exc}"
                 loop.call_soon_threadsafe(queue.put_nowait, json.dumps(event) + "\n")
         except Exception as exc:
-            err_payload = json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
-            loop.call_soon_threadsafe(queue.put_nowait, err_payload)
+            if not cancel_token.is_cancelled():
+                err_payload = json.dumps({"type": "error", "detail": f"Conversion failed: {exc}"}) + "\n"
+                loop.call_soon_threadsafe(queue.put_nowait, err_payload)
         finally:
             loop.call_soon_threadsafe(queue.put_nowait, None)
 
     threading.Thread(target=_produce, daemon=True).start()
 
     async def _event_generator():
-        while True:
-            item = await queue.get()
-            if item is None:
-                break
-            yield item
+        try:
+            while True:
+                if await request.is_disconnected():
+                    cancel_token.cancel()
+                    break
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=0.25)
+                except asyncio.TimeoutError:
+                    continue
+                if item is None:
+                    break
+                yield item
+        finally:
+            cancel_token.cancel()
 
     return StreamingResponse(_event_generator(), media_type="application/x-ndjson")
 

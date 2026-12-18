@@ -401,9 +401,10 @@ class Region:
             return Region(**kwargs)
         kwargs.update(changes)
         new = Region(**kwargs)
-        # Share derived geometry when only style changed
-        new._geometry = self._geometry
-        new._bbox = self._bbox
+        # Share derived geometry only when geometry-affecting fields (including fill_rule) did not change
+        if "fill_rule" not in changes or new.fill_rule == self.fill_rule:
+            new._geometry = self._geometry
+            new._bbox = self._bbox
         return new
 
     @classmethod
@@ -620,17 +621,33 @@ def region_to_svg_element(region: Region) -> str:
                 f'r="{_fmt_num(prim["r"])}" {attrs}/>'
             )
         if ptype == "ellipse":
+            rot = float(prim.get("rotation", 0.0) or 0.0)
+            tf = f' transform="rotate({_fmt_num(rot)} {_fmt_num(prim["cx"])} {_fmt_num(prim["cy"])})"' if abs(rot) > 1e-4 else ""
             return (
                 f'<ellipse {rid} cx="{_fmt_num(prim["cx"])}" cy="{_fmt_num(prim["cy"])}" '
-                f'rx="{_fmt_num(prim["rx"])}" ry="{_fmt_num(prim["ry"])}" {attrs}/>'
+                f'rx="{_fmt_num(prim["rx"])}" ry="{_fmt_num(prim["ry"])}"{tf} {attrs}/>'
             )
-        if ptype == "rect":
+        if ptype in ("rect", "rectangle"):
+            w = float(prim["width"])
+            h = float(prim["height"])
+            rot = float(prim.get("rotation", 0.0) or 0.0)
+            if "cx" in prim and "cy" in prim:
+                cx = float(prim["cx"])
+                cy = float(prim["cy"])
+                x = cx - w / 2.0
+                y = cy - h / 2.0
+            else:
+                x = float(prim["x"])
+                y = float(prim["y"])
+                cx = x + w / 2.0
+                cy = y + h / 2.0
             extra = ""
             if prim.get("rx", 0) > 0 or prim.get("ry", 0) > 0:
                 extra = f' rx="{_fmt_num(prim.get("rx", 0))}" ry="{_fmt_num(prim.get("ry", 0))}"'
+            tf = f' transform="rotate({_fmt_num(rot)} {_fmt_num(cx)} {_fmt_num(cy)})"' if abs(rot) > 1e-4 else ""
             return (
-                f'<rect {rid} x="{_fmt_num(prim["x"])}" y="{_fmt_num(prim["y"])}" '
-                f'width="{_fmt_num(prim["width"])}" height="{_fmt_num(prim["height"])}"{extra} {attrs}/>'
+                f'<rect {rid} x="{_fmt_num(x)}" y="{_fmt_num(y)}" '
+                f'width="{_fmt_num(w)}" height="{_fmt_num(h)}"{extra}{tf} {attrs}/>'
             )
     d = region.path_d
     return f'<path {rid} d="{_escape_attr(d)}" {attrs}/>'

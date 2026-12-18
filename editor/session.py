@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
@@ -86,12 +87,33 @@ class Session:
             return {r.id: analyze_corners(r) for r in self.document.regions}
 
 
+DEFAULT_SESSION_TTL_SECONDS = float(os.environ.get("AVDESH_SESSION_TTL_SECONDS", 3600.0))
+
+
 class SessionStore:
-    def __init__(self, max_sessions: int = 16) -> None:
+    def __init__(self, max_sessions: int = 16, ttl_seconds: float | None = None) -> None:
         self._sessions: dict[str, Session] = {}
         self._order: list[str] = []
         self._lock = threading.RLock()
         self.max_sessions = max_sessions
+        self.ttl_seconds = DEFAULT_SESSION_TTL_SECONDS if ttl_seconds is None else float(ttl_seconds)
+
+    def _is_expired(self, sess: Session, now: float) -> bool:
+        return self.ttl_seconds > 0 and (now - sess.updated) > self.ttl_seconds
+
+    def cleanup_expired(self, now: float | None = None) -> int:
+        now_ts = time.time() if now is None else now
+        removed = 0
+        with self._lock:
+            if self.ttl_seconds <= 0:
+                return 0
+            expired_ids = [sid for sid, sess in self._sessions.items() if self._is_expired(sess, now_ts)]
+            for sid in expired_ids:
+                self._sessions.pop(sid, None)
+                if sid in self._order:
+                    self._order.remove(sid)
+                removed += 1
+        return removed
 
     def create(
         self,
@@ -100,6 +122,7 @@ class SessionStore:
         source_mime: str = "image/png",
         filename: str = "upload",
     ) -> Session:
+        self.cleanup_expired()
         doc = parse_svg_document(svg)
         sid = uuid.uuid4().hex[:12]
         try:
@@ -123,10 +146,16 @@ class SessionStore:
         return sess
 
     def get(self, sid: str) -> Session:
+        now_ts = time.time()
         with self._lock:
             sess = self._sessions.get(sid)
-        if sess is None:
-            raise KeyError(sid)
+            if sess is None:
+                raise KeyError(sid)
+            if self._is_expired(sess, now_ts):
+                self._sessions.pop(sid, None)
+                if sid in self._order:
+                    self._order.remove(sid)
+                raise KeyError(sid)
         return sess
 
     def delete(self, sid: str) -> None:

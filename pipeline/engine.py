@@ -18,14 +18,19 @@ from pipeline.vision_ai import preprocess_with_vision_ai, split_rgb_and_alpha
 class VectorizePipeline:
     """Single-mode automatic hybrid pipeline with genuine Rust path-by-path streaming."""
 
-    def run(self, image_bytes: bytes) -> dict[str, Any]:
+    def run(
+        self,
+        image_bytes: bytes,
+        profile_name: str | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         t0 = time.perf_counter()
         with Image.open(BytesIO(image_bytes)) as img:
             transposed = ImageOps.exif_transpose(img)
             rgb, alpha = split_rgb_and_alpha(transposed)
 
         t_analyze = time.perf_counter()
-        profile = analyze_image(rgb)
+        profile = analyze_image(rgb, profile_name=profile_name, overrides=overrides)
         analyze_ms = round((time.perf_counter() - t_analyze) * 1000)
 
         t_vision = time.perf_counter()
@@ -52,15 +57,25 @@ class VectorizePipeline:
             },
         }
 
-    def run_stream(self, image_bytes: bytes) -> Iterator[dict[str, Any]]:
-        """Yield real-time init, progress, path, and done events from Rust VTracer."""
+    def run_stream(
+        self,
+        image_bytes: bytes,
+        cancel_token: Any = None,
+        profile_name: str | None = None,
+        overrides: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        """Yield real-time init, progress, batched paths, reconcile, and done events."""
         t0 = time.perf_counter()
         yield {"type": "status", "stage": "analyzing", "message": "Analyzing image structure…"}
 
         with Image.open(BytesIO(image_bytes)) as img:
             transposed = ImageOps.exif_transpose(img)
             rgb, alpha = split_rgb_and_alpha(transposed)
-        profile = analyze_image(rgb)
+
+        if cancel_token is not None and cancel_token.is_cancelled():
+            return
+
+        profile = analyze_image(rgb, profile_name=profile_name, overrides=overrides)
 
         scale = min(float(profile.upscale_factor), 2048.0 / max(rgb.size))
         view_w = max(1, round(rgb.width * scale))
@@ -112,6 +127,7 @@ class VectorizePipeline:
                     profile,
                     on_progress=_on_progress,
                     on_path=_on_path,
+                    cancel_token=cancel_token,
                 )
                 result_box["svg"] = svg
                 result_box["palette"] = palette
@@ -124,14 +140,19 @@ class VectorizePipeline:
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
 
+        streamed_xmls: list[str] = []
         pending_paths: list[str] = []
         last_flush = time.perf_counter()
 
         while True:
+            if cancel_token is not None and cancel_token.is_cancelled():
+                break
+
             try:
                 item = evt_queue.get(timeout=0.03)
             except queue.Empty:
                 if pending_paths:
+                    streamed_xmls.extend(pending_paths)
                     yield {
                         "type": "paths",
                         "items": pending_paths,
@@ -149,6 +170,7 @@ class VectorizePipeline:
                 pending_paths.append(item["xml"])
                 now = time.perf_counter()
                 if len(pending_paths) >= 25 or (now - last_flush) >= 0.03:
+                    streamed_xmls.extend(pending_paths)
                     yield {
                         "type": "paths",
                         "items": pending_paths,
@@ -161,7 +183,11 @@ class VectorizePipeline:
                 yield item
 
         thread.join()
+        if cancel_token is not None and cancel_token.is_cancelled():
+            return
+
         if pending_paths:
+            streamed_xmls.extend(pending_paths)
             yield {
                 "type": "paths",
                 "items": pending_paths,
@@ -171,14 +197,23 @@ class VectorizePipeline:
         if err_box:
             raise err_box[0]
 
+        final_svg = result_box["svg"]
+        final_count = result_box["shape_count"]
+        if final_count != len(streamed_xmls) or "<circle" in final_svg or "<rect" in final_svg:
+            yield {
+                "type": "reconcile",
+                "svg": final_svg,
+                "path_count": final_count,
+            }
+
         elapsed = round(time.perf_counter() - t0, 2)
         yield {
             "type": "done",
-            "svg": result_box["svg"],
+            "svg": final_svg,
             "elapsed_seconds": elapsed,
             "device": f"hybrid-{profile.kind} ({compute_device} + rust)",
-            "dtype": f"{result_box['shape_count']} shapes",
+            "dtype": f"{final_count} shapes",
             "palette": result_box["palette"],
-            "path_count": result_box["shape_count"],
+            "path_count": final_count,
             "has_alpha": alpha is not None,
         }
