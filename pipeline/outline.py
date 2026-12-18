@@ -18,7 +18,7 @@ from editor.svgpath import Subpath
 
 # Tunables for contour refinement
 SHRINK_COMP = 0.25  # 0 = plain Gaussian (max smoothing, slight shrink), 1 = full shrink cancel
-CORNER_ANGLE_DEG = 58.0  # minimum turning angle to count as a REAL corner
+CORNER_ANGLE_DEG = 62.0  # minimum turning angle to count as a REAL corner
 FITTER_CORNER_ANGLE_DEG = 85.0  # corner angle handed to the Schneider fitter
 
 
@@ -98,10 +98,17 @@ def macro_corner_indices(
     if total < 6.0 * min_arm:
         return []
 
-    t_tight = _turn_angles(ext, cum, n, max(2.0, 0.45 * min_arm))
+    t_tight = _turn_angles(ext, cum, n, max(2.0, 0.40 * min_arm))
     t1 = _turn_angles(ext, cum, n, min_arm)
     t2 = _turn_angles(ext, cum, n, 2.0 * min_arm) if total > 8.0 * min_arm else t1
-    cand = np.where((t_tight >= 0.60 * corner_angle) & (t1 >= corner_angle) & (t2 >= 0.7 * corner_angle))[0]
+    # A true sharp corner concentrates its turn at the vertex (high t_tight vs t1),
+    # whereas a smooth rounded cap spreads its turn linearly across the arc.
+    cand = np.where(
+        (t_tight >= 0.76 * corner_angle)
+        & (t_tight >= 0.58 * t1)
+        & (t1 >= corner_angle)
+        & (t2 >= 0.70 * corner_angle)
+    )[0]
     if cand.size == 0:
         return []
 
@@ -282,7 +289,7 @@ def refine_subpaths_adaptive(
         sigma = min(base_sigma, max(2.5 * scale, 0.75 * thickness))
 
     dev_limit = min(max(2.8 * scale, 0.65 * thickness), 9.0 * scale)
-    straight_tol = max(0.40, 0.55 * scale)
+    straight_tol = max(0.50, 0.65 * scale)
     min_arm = min(max(0.75 * thickness, 6.0 * scale), 16.0 * scale)
     step = max(1.0, 1.35 * scale)
 

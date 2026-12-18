@@ -134,11 +134,11 @@ def polish_svg(
             local_tol = curve_tol * 0.85 * scale
             sigma = min(base_sigma * 0.75, max(2.2 * scale, 0.75 * thickness))
         else:
-            local_tol = curve_tol * 1.1 * scale
+            local_tol = curve_tol * 0.95 * scale
             sigma = min(base_sigma, max(2.5 * scale, 0.75 * thickness))
 
         dev_limit = min(max(2.8 * scale, 0.65 * thickness), 9.0 * scale)
-        straight_tol = max(0.40, 0.55 * scale)
+        straight_tol = max(0.50, 0.65 * scale)
         min_arm = min(max(0.75 * thickness, 6.0 * scale), 16.0 * scale)
         step = max(1.0, 1.35 * scale)
 
@@ -180,7 +180,7 @@ def polish_svg(
 
     if use_shared and 2 <= len(graph_rings) <= 2500:
         graph_rings, graph_corners, _ = build_shared_boundary_graph(
-            graph_rings, graph_corners, snap_tol=1.1 * scale, junction_tol=1.8 * scale
+            graph_rings, graph_corners, snap_tol=1.4 * scale, junction_tol=2.2 * scale
         )
 
     # Stage 4: Cubic Bezier fitting & gradient synthesis

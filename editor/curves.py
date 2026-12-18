@@ -158,8 +158,8 @@ def _is_straight(points: Sequence[Point], tol: float) -> bool:
 
 
 def _run_tangents(points: Sequence[Point]) -> tuple[Point, Point]:
-    # Use a short window for stable endpoint tangents
-    k = min(max(1, len(points) // 8), 6)
+    # Use a compact local window for accurate endpoint tangents without chord tilt
+    k = min(max(1, len(points) // 16), 3)
     start = points[min(k, len(points) - 1)]
     end = points[max(0, len(points) - 1 - k)]
     t1 = _norm(_sub(start, points[0])) if _dist(start, points[0]) > 1e-9 else _norm(_sub(points[1], points[0]))
@@ -208,13 +208,15 @@ def fit_ring_subpath(
             return (("M", cleaned[0][0], cleaned[0][1]), ("Z",))
         return tuple()
 
+    smooth_loop = False
     if break_indices is None:
         angles = _ring_angles(cleaned)
         breaks = [i for i, a in enumerate(angles) if a >= corner_angle]
     else:
         breaks = sorted({int(i) % n for i in break_indices})
     if not breaks:
-        # Smooth closed loop: anchor quarters to keep tangent continuity clean
+        # Smooth closed loop: anchor quarters and preserve G1 tangent continuity across them
+        smooth_loop = True
         q = max(1, n // 4)
         breaks = sorted({0, q, min(n - 1, 2 * q), min(n - 1, 3 * q)})
     if len(breaks) > 1:
@@ -233,6 +235,14 @@ def fit_ring_subpath(
     bset = sorted({(b - offset) % n for b in breaks})
     if 0 not in bset:
         bset = [0] + bset
+
+    def _central_tangent(idx: int) -> Point:
+        w = min(max(1, n // 32), 4)
+        p_prev = rot[(idx - w) % n]
+        p_next = rot[(idx + w) % n]
+        if _dist(p_next, p_prev) > 1e-9:
+            return _norm(_sub(p_next, p_prev))
+        return _norm(_sub(rot[(idx + 1) % n], rot[(idx - 1) % n]))
 
     segments: list[Segment] = [("M", rot[0][0], rot[0][1])]
     for bi in range(len(bset)):
@@ -253,11 +263,15 @@ def fit_ring_subpath(
             p = run[-1]
             segments.append(("L", p[0], p[1]))
             continue
-        if _is_straight(run, tol * 0.55):
+        if _is_straight(run, tol * 0.72):
             p = run[-1]
             segments.append(("L", p[0], p[1]))
             continue
-        t1, t2 = _run_tangents(run)
+        if smooth_loop:
+            t1 = _central_tangent(start)
+            t2 = _mul(_central_tangent(end % n), -1.0)
+        else:
+            t1, t2 = _run_tangents(run)
         cubics = _fit_cubic(run, t1, t2, tol)
         for _, c1, c2, p3 in cubics:
             segments.append(("C", c1[0], c1[1], c2[0], c2[1], p3[0], p3[1]))

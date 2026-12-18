@@ -15,6 +15,22 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 
+def _point_to_seg_proj(
+    p: np.ndarray, a: np.ndarray, b: np.ndarray
+) -> tuple[float, np.ndarray]:
+    """Return (distance, closest_point) from point p to segment ab."""
+    ab = b - a
+    len2 = float(ab[0] * ab[0] + ab[1] * ab[1])
+    if len2 < 1e-12:
+        d = float(np.hypot(p[0] - a[0], p[1] - a[1]))
+        return d, a
+    t = float(((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1]) / len2)
+    t = max(0.0, min(1.0, t))
+    proj = a + t * ab
+    d = float(np.hypot(p[0] - proj[0], p[1] - proj[1]))
+    return d, proj
+
+
 def build_shared_boundary_graph(
     rings: list[list[tuple[float, float]]],
     corners_list: list[list[int]],
@@ -41,12 +57,14 @@ def build_shared_boundary_graph(
     pts_chunks: list[np.ndarray] = []
     ring_ids_chunks: list[np.ndarray] = []
     local_ids_chunks: list[np.ndarray] = []
+    ring_lens: list[int] = []
     offsets: list[int] = []
     total = 0
 
     for rid, r in enumerate(rings):
         offsets.append(total)
         m = len(r)
+        ring_lens.append(m)
         if m == 0:
             continue
         pts_chunks.append(np.asarray(r, dtype=np.float64))
@@ -63,19 +81,23 @@ def build_shared_boundary_graph(
 
     tree = cKDTree(pts)
 
-    # Query up to 6 nearest neighbors within junction_tol
+    # Query up to 8 nearest neighbors within max(snap_tol, junction_tol)
     k_query = min(8, total)
     dists, nbrs = tree.query(pts, k=k_query, distance_upper_bound=max(snap_tol, junction_tol))
 
     new_pts = pts.copy()
     corner_sets: list[set[int]] = [set(c) for c in corners_list]
+    snapped = np.zeros(total, dtype=bool)
 
     # Pass 1: Detect T-junctions (vertices within junction_tol of >= 2 other distinct rings)
+    # and snap the entire cluster to its shared centroid + pin all cluster vertices as corners.
     junction_count = 0
     for idx in range(total):
+        if snapped[idx]:
+            continue
         rid = int(ring_ids[idx])
         other_rings: set[int] = set()
-        cluster_pts = [pts[idx]]
+        cluster_indices = [idx]
         for col in range(k_query):
             nb = int(nbrs[idx, col])
             if nb >= total:
@@ -84,18 +106,22 @@ def build_shared_boundary_graph(
             if d > junction_tol:
                 break
             n_rid = int(ring_ids[nb])
-            if n_rid != rid and n_rid not in other_rings:
+            if n_rid != rid and n_rid not in other_rings and not snapped[nb]:
                 other_rings.add(n_rid)
-                cluster_pts.append(pts[nb])
+                cluster_indices.append(nb)
         if len(other_rings) >= 2:
-            # Pin this vertex as a corner so all 3+ regions meet cleanly
-            corner_sets[rid].add(int(local_ids[idx]))
+            centroid = pts[cluster_indices].mean(axis=0)
+            for c_idx in cluster_indices:
+                new_pts[c_idx] = centroid
+                snapped[c_idx] = True
+                corner_sets[int(ring_ids[c_idx])].add(int(local_ids[c_idx]))
             junction_count += 1
 
-    # Pass 2: Find best cross-ring neighbor within snap_tol for each vertex
+    # Pass 2: Find best cross-ring neighbor within snap_tol for each unsnapped vertex
     best_cross = np.full(total, -1, dtype=np.int32)
-    best_dist = np.full(total, np.inf, dtype=np.float64)
     for idx in range(total):
+        if snapped[idx]:
+            continue
         rid = int(ring_ids[idx])
         for col in range(k_query):
             nb = int(nbrs[idx, col])
@@ -104,14 +130,12 @@ def build_shared_boundary_graph(
             d = float(dists[idx, col])
             if d > snap_tol:
                 break
-            if int(ring_ids[nb]) != rid:
+            if int(ring_ids[nb]) != rid and not snapped[nb]:
                 best_cross[idx] = nb
-                best_dist[idx] = d
                 break
 
     # Mutual nearest-neighbor snapping -> canonical midpoint
     shared_pairs = 0
-    snapped = np.zeros(total, dtype=bool)
     for idx in range(total):
         if snapped[idx]:
             continue
@@ -124,6 +148,32 @@ def build_shared_boundary_graph(
             new_pts[nb] = mid
             snapped[idx] = True
             snapped[nb] = True
+            shared_pairs += 1
+
+    # Pass 3: Segment-projection snapping for remaining unsnapped vertices near another ring
+    # (eliminates double-line jitter when adjacent rings have slightly different vertex spacing)
+    for idx in range(total):
+        if snapped[idx]:
+            continue
+        nb = int(best_cross[idx])
+        if nb < 0:
+            continue
+        n_rid = int(ring_ids[nb])
+        m_nb = ring_lens[n_rid]
+        if m_nb < 3:
+            continue
+        off_nb = offsets[n_rid]
+        loc_nb = int(local_ids[nb])
+        prev_nb = off_nb + (loc_nb - 1) % m_nb
+        next_nb = off_nb + (loc_nb + 1) % m_nb
+        p = pts[idx]
+        q = new_pts[nb]
+        d1, proj1 = _point_to_seg_proj(p, new_pts[prev_nb], q)
+        d2, proj2 = _point_to_seg_proj(p, q, new_pts[next_nb])
+        best_d, best_proj = (d1, proj1) if d1 <= d2 else (d2, proj2)
+        if best_d <= snap_tol:
+            new_pts[idx] = best_proj
+            snapped[idx] = True
             shared_pairs += 1
 
     # Rebuild rings and sorted corners

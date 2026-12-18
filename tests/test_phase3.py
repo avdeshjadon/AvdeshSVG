@@ -109,3 +109,45 @@ def test_linear_gradient_detection_emits_defs_and_url_fill():
     assert "<linearGradient" in polished
     assert 'fill="url(#grad_1)"' in polished
 
+
+def test_shared_boundary_graph_snaps_t_junction_centroid_and_unmatched_vertices():
+    # T-junction cluster: 3 rings meet around (50, 50) with slight offsets
+    r1 = [(0.0, 0.0), (49.4, 0.0), (49.4, 49.4), (0.0, 49.4)]
+    r2 = [(50.6, 0.0), (100.0, 0.0), (100.0, 49.4), (50.6, 49.4)]
+    # r3 has an extra intermediate vertex at (25.0, 50.6) that has no 1:1 counterpart on r1
+    r3 = [(0.0, 50.6), (25.0, 50.6), (50.0, 50.6), (100.0, 50.6), (100.0, 100.0), (0.0, 100.0)]
+
+    out_rings, out_corners, stats = build_shared_boundary_graph(
+        [r1, r2, r3],
+        [[0, 1, 2, 3], [0, 1, 2, 3], [0, 3, 4, 5]],
+        snap_tol=1.5,
+        junction_tol=2.0,
+    )
+    assert stats["junctions"] >= 1
+    # All 3 T-junction vertices must converge to the exact same coordinate
+    p1 = out_rings[0][2]
+    p2 = out_rings[1][3]
+    p3 = out_rings[2][2]
+    assert abs(p1[0] - p2[0]) < 1e-6 and abs(p1[1] - p2[1]) < 1e-6
+    assert abs(p1[0] - p3[0]) < 1e-6 and abs(p1[1] - p3[1]) < 1e-6
+    # Unmatched intermediate vertex (25.0, 50.6) on r3 should snap onto r1's bottom edge (y=50.0)
+    assert abs(out_rings[2][1][1] - out_rings[0][3][1]) < 0.7
+
+
+def test_capsule_rounded_ends_not_marked_as_sharp_corners():
+    import math
+    from pipeline.outline import macro_corner_indices
+
+    # Build a smooth horizontal capsule (width=160, radius=12)
+    pts: list[tuple[float, float]] = []
+    r = 12.0
+    for i in range(16):
+        a = -math.pi / 2 + math.pi * i / 15
+        pts.append((100.0 + r * math.cos(a), 50.0 + r * math.sin(a)))
+    for i in range(16):
+        a = math.pi / 2 + math.pi * i / 15
+        pts.append((20.0 + r * math.cos(a), 50.0 + r * math.sin(a)))
+    corners = macro_corner_indices(pts, min_arm=6.0)
+    assert corners == []
+
+
