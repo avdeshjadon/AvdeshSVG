@@ -154,9 +154,12 @@ button:not(:disabled):active {
 
 .viewport[data-mode="compare"] .svg-layer { clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="compare"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
-.viewport[data-mode="enhance"] .svg-layer { display: none; }
-.viewport[data-mode="enhance"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
-.viewport[data-mode="enhance"] .enhanced-img { display: block; clip-path: inset(0 0 0 var(--split)); }
+.viewport[data-mode="enhance"] .svg-layer,
+.viewport[data-mode="ai"] .svg-layer { display: none; }
+.viewport[data-mode="enhance"] .source-img,
+.viewport[data-mode="ai"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+.viewport[data-mode="enhance"] .enhanced-img,
+.viewport[data-mode="ai"] .enhanced-img { display: block; clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="vector"] .source-img { display: none; }
 .viewport[data-mode="outlines"] .source-img { display: block; opacity: 0.92; clip-path: none; }
 .viewport[data-mode="vector"] .svg-layer, .viewport[data-mode="outlines"] .svg-layer { clip-path: none; }
@@ -212,7 +215,8 @@ button:not(:disabled):active {
   user-select: none;
 }
 .viewport[data-mode="compare"] .compare-divider,
-.viewport[data-mode="enhance"] .compare-divider { display: block; }
+.viewport[data-mode="enhance"] .compare-divider,
+.viewport[data-mode="ai"] .compare-divider { display: block; }
 
 /* Floating bottom-right viewport tools (like VTracer web app) */
 .floating-tools {

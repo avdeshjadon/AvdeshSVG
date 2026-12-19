@@ -1,11 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AiToolsPanel from '@/components/AiToolsPanel';
 import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
-import { aiEnhanceImage, clearAiCache } from '@/lib/aiEnhancer';
+import { aiEnhanceImage, clearAiCache, extractAiOutlines } from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
 import {
   DEFAULT_OPTIONS,
@@ -66,6 +67,8 @@ export default function Home() {
   const [enhanceProgress, setEnhanceProgress] = useState<string | null>(null);
   const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
   const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
+  const [aiOutlineUrl, setAiOutlineUrl] = useState<string | null>(null);
+  const [isExtractingOutlines, setIsExtractingOutlines] = useState<boolean>(false);
   const [imageSize, setImageSize] = useState<{
     width: number;
     height: number;
@@ -130,6 +133,14 @@ export default function Home() {
     setUsingEnhanced(false);
     setEnhancedBytes(null);
     setEnhancedUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setAiOutlineUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setAiOutlineUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
@@ -363,6 +374,14 @@ export default function Home() {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
+    setAiOutlineUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setAiOutlineUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setFileName('vector');
     setShowEditor(false);
     setRawImageBytes(null);
@@ -380,6 +399,33 @@ export default function Home() {
     setOptions({ ...DEFAULT_OPTIONS });
     setViewMode('compare');
     showToast('Everything reset');
+  };
+
+  const handleExtractAiOutlines = async () => {
+    const src = originalUrl ?? rawOriginalUrl;
+    if (!src || isExtractingOutlines) return;
+    setIsExtractingOutlines(true);
+    try {
+      const url = await extractAiOutlines(src);
+      setAiOutlineUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return url;
+      });
+      showToast('AI outlines extracted');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg !== 'CANCELLED') showToast(msg, true);
+    } finally {
+      setIsExtractingOutlines(false);
+    }
+  };
+
+  const handleDownloadAiOutlines = () => {
+    if (!aiOutlineUrl) return;
+    const a = document.createElement('a');
+    a.href = aiOutlineUrl;
+    a.download = `${fileName}-outlines.png`;
+    a.click();
   };
 
   const handleDownloadEnhanced = () => {
@@ -505,7 +551,6 @@ export default function Home() {
                 { id: 'compare', label: 'Compare' },
                 { id: 'vector', label: 'Vector' },
                 { id: 'outlines', label: 'Outlines' },
-                { id: 'enhance', label: 'Enhancer' },
               ] as { id: ViewportMode; label: string }[]
             ).map((m) => (
               <button
@@ -518,6 +563,25 @@ export default function Home() {
               </button>
             ))}
           </div>
+
+          <button
+            type="button"
+            onClick={() =>
+              setViewMode(
+                viewMode === 'ai' || viewMode === 'enhance'
+                  ? 'compare'
+                  : 'enhance'
+              )
+            }
+            className="btn"
+            style={
+              viewMode === 'ai' || viewMode === 'enhance'
+                ? { background: 'var(--yellow)' }
+                : undefined
+            }
+          >
+            AI
+          </button>
 
           <button
             type="button"
@@ -557,25 +621,43 @@ export default function Home() {
       </header>
 
       <main className="layout">
-        <PalettePanel
-          options={options}
-          onChange={handleOptionsChange}
-          colorStats={svgInfo.colors}
-          onReplaceColor={handleReplaceColor}
-          canvasBg={canvasBg}
-          onChangeCanvasBg={setCanvasBg}
-          hasTransparency={hasTransparency}
-          bgRemoved={bgRemoved}
-          isRemovingBg={isRemovingBg}
-          onRemoveBackground={handleRemoveBackground}
-          onUndoBackground={handleUndoBackground}
-        />
+        {viewMode === 'ai' || viewMode === 'enhance' ? (
+          <AiToolsPanel
+            hasImage={Boolean(originalUrl)}
+            activeTool={viewMode === 'enhance' ? 'enhance' : 'ai'}
+            isExtractingOutlines={isExtractingOutlines}
+            hasOutlineResult={Boolean(aiOutlineUrl)}
+            onExtractOutlines={handleExtractAiOutlines}
+            onDownloadOutlines={handleDownloadAiOutlines}
+            onOpenEnhancer={() => {
+              if (enhanceUpscale === 1) setEnhanceUpscale(2);
+              setViewMode('enhance');
+            }}
+            onOpenOutlineView={() => setViewMode('ai')}
+          />
+        ) : (
+          <PalettePanel
+            options={options}
+            onChange={handleOptionsChange}
+            colorStats={svgInfo.colors}
+            onReplaceColor={handleReplaceColor}
+            canvasBg={canvasBg}
+            onChangeCanvasBg={setCanvasBg}
+            hasTransparency={hasTransparency}
+            bgRemoved={bgRemoved}
+            isRemovingBg={isRemovingBg}
+            onRemoveBackground={handleRemoveBackground}
+            onUndoBackground={handleUndoBackground}
+          />
+        )}
 
         <PreviewCanvas
           originalUrl={originalUrl}
           enhancerBeforeUrl={rawOriginalUrl}
           enhancedUrl={activeEnhancedUrl}
+          aiOutlineUrl={aiOutlineUrl}
           isEnhancing={activeIsEnhancing}
+          isExtractingOutlines={isExtractingOutlines}
           enhanceProgress={activeEnhanceProgress}
           enhanceUpscale={enhanceUpscale}
           enhanceDeblur={enhanceDeblur}
@@ -583,6 +665,7 @@ export default function Home() {
           onChangeEnhanceDeblur={setEnhanceDeblur}
           onGenerateForEnhanced={handleGenerateForEnhanced}
           onDownloadEnhanced={handleDownloadEnhanced}
+          onExtractAiOutlines={handleExtractAiOutlines}
           hasEnhanced={Boolean(activeEnhancedUrl)}
           imageSize={imageSize}
           svg={svg}

@@ -3,11 +3,12 @@ import * as ort from '/ort/ort.wasm.min.mjs';
 ort.env.wasm.wasmPaths = '/ort/';
 ort.env.wasm.numThreads = 1;
 
-let sessionPromise = null;
+let enhanceSessionPromise = null;
+let lineartSessionPromise = null;
 
-async function getSession() {
-  if (!sessionPromise) {
-    sessionPromise = ort.InferenceSession.create(
+async function getEnhanceSession() {
+  if (!enhanceSessionPromise) {
+    enhanceSessionPromise = ort.InferenceSession.create(
       '/models/RealESRGAN_x4plus_anime_6B.onnx',
       {
         executionProviders: ['wasm'],
@@ -15,13 +16,66 @@ async function getSession() {
       }
     );
   }
-  return sessionPromise;
+  return enhanceSessionPromise;
+}
+
+async function getLineartSession() {
+  if (!lineartSessionPromise) {
+    lineartSessionPromise = ort.InferenceSession.create(
+      '/models/lineart.onnx',
+      {
+        executionProviders: ['wasm'],
+        graphOptimizationLevel: 'all',
+      }
+    );
+  }
+  return lineartSessionPromise;
 }
 
 self.onmessage = async (e) => {
-  const { id, srcData, srcW, srcH, alpha4xData } = e.data;
+  const { id, task, srcData, srcW, srcH, alpha4xData } = e.data;
   try {
-    const session = await getSession();
+    if (task === 'lineart') {
+      const session = await getLineartSession();
+      const plane = srcW * srcH;
+      const inputF32 = new Float32Array(3 * plane);
+      for (let i = 0; i < plane; i++) {
+        const sIdx = i * 4;
+        // Composite transparent pixels over white paper before line extraction
+        const a = srcData[sIdx + 3] / 255.0;
+        const r = (srcData[sIdx] / 255.0) * a + (1.0 - a);
+        const g = (srcData[sIdx + 1] / 255.0) * a + (1.0 - a);
+        const b = (srcData[sIdx + 2] / 255.0) * a + (1.0 - a);
+        inputF32[i] = r;
+        inputF32[plane + i] = g;
+        inputF32[2 * plane + i] = b;
+      }
+
+      const tensor = new ort.Tensor('float32', inputF32, [1, 3, srcH, srcW]);
+      const results = await session.run({ [session.inputNames[0]]: tensor });
+      const outTensor = results[session.outputNames[0]];
+      const outF32 = outTensor.data;
+      tensor.dispose();
+
+      const outRgba = new Uint8ClampedArray(srcW * srcH * 4);
+      for (let i = 0; i < plane; i++) {
+        const v = Math.min(255, Math.max(0, Math.round(outF32[i] * 255)));
+        const oIdx = i * 4;
+        outRgba[oIdx] = v;
+        outRgba[oIdx + 1] = v;
+        outRgba[oIdx + 2] = v;
+        outRgba[oIdx + 3] = 255;
+      }
+      outTensor.dispose();
+
+      self.postMessage(
+        { id, type: 'lineart-done', outRgba, width: srcW, height: srcH },
+        [outRgba.buffer]
+      );
+      return;
+    }
+
+    const session = await getEnhanceSession();
     const modelScale = 4;
     const out4xW = srcW * modelScale;
     const out4xH = srcH * modelScale;
