@@ -10,8 +10,8 @@
 
 use std::path::PathBuf;
 
-use vtracer::ir::PathCmd;
-use vtracer::{ColorImage, Config, Hierarchical, VectorDoc};
+use cloudsvg::ir::PathCmd;
+use cloudsvg::{ColorImage, Config, Hierarchical, VectorDoc};
 
 fn cityscape() -> ColorImage {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

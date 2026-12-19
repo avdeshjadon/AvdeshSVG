@@ -9,7 +9,7 @@ import {
   VISUAL_PRESETS,
   VTracerOptions,
   VisualPresetId,
-} from '@/lib/vtracer';
+} from '@/lib/cloudsvg';
 
 interface ControlPanelProps {
   options: VTracerOptions;

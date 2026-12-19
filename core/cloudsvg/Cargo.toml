@@ -1,5 +1,5 @@
 [package]
-name = "vtracer"
+name = "cloudsvg"
 description = "A vectorization framework that converts raster images into vector graphics: pluggable frontends, curve fitters, color fitting, and output optimization."
 version.workspace = true
 authors.workspace = true
@@ -11,7 +11,7 @@ categories = ["graphics", "computer-vision"]
 keywords = ["svg", "vectorization", "computer-graphics"]
 
 [lib]
-name = "vtracer"
+name = "cloudsvg"
 path = "src/lib.rs"
 
 [dependencies]

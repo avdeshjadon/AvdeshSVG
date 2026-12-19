@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 
 use resvg::{tiny_skia, usvg};
-use vtracer::{Color, ColorImage, Clustering, Config, FitMode, Hierarchical};
+use cloudsvg::{Color, ColorImage, Clustering, Config, FitMode, Hierarchical};
 
 // --- synthetic image builders ------------------------------------------------
 

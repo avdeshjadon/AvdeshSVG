@@ -2,8 +2,8 @@
 //! known answers: anti-aliased blends never take a slot, solid fills do, and a
 //! thin mark's ink is admitted only once it covers 1% of the image.
 
-use vtracer::colorfit::AutoQuantize;
-use vtracer::{ColorImage, Config, Segmentation};
+use cloudsvg::colorfit::AutoQuantize;
+use cloudsvg::{ColorImage, Config, Segmentation};
 
 type Rgb = [u8; 3];
 

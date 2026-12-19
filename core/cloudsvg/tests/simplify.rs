@@ -3,8 +3,8 @@
 //! and leave output untouched when off (the goldens enforce the byte-level
 //! version of that).
 
-use vtracer::ir::PathCmd;
-use vtracer::{ColorImage, Config, FitMode, Hierarchical, VectorDoc};
+use cloudsvg::ir::PathCmd;
+use cloudsvg::{ColorImage, Config, FitMode, Hierarchical, VectorDoc};
 
 /// A filled disc — one long smooth boundary, the best case for merging the
 /// per-splice cubics the spline fitter emits.

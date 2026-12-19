@@ -2,8 +2,9 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ControlPanel from '@/components/ControlPanel';
-import PalettePanel from '@/components/PalettePanel';
+import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
+import { removeEdgeBackground } from '@/lib/background';
 import {
   DEFAULT_OPTIONS,
   VISUAL_PRESETS,
@@ -11,10 +12,16 @@ import {
   VisualPresetId,
   cancelActiveTrace,
   vectorizeBytes,
-} from '@/lib/vtracer';
+} from '@/lib/cloudsvg';
+
+export interface ColorStat {
+  color: string;
+  count: number;
+  weight: number;
+}
 
 function extractSvgInfo(svgText: string | null): {
-  colors: string[];
+  colors: ColorStat[];
   pathCount: number;
 } {
   if (!svgText || typeof DOMParser === 'undefined') {
@@ -22,31 +29,49 @@ function extractSvgInfo(svgText: string | null): {
   }
   const doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
   const paths = doc.querySelectorAll('path');
-  const colorSet = new Set<string>();
+  const map = new Map<string, { count: number; weight: number }>();
   paths.forEach((p) => {
     const fill = p.getAttribute('fill');
-    if (fill && fill !== 'none') colorSet.add(fill);
+    if (!fill || fill === 'none') return;
+    const dLen = (p.getAttribute('d') ?? '').length;
+    const prev = map.get(fill);
+    if (prev) {
+      prev.count += 1;
+      prev.weight += Math.max(12, dLen);
+    } else {
+      map.set(fill, { count: 1, weight: Math.max(12, dLen) });
+    }
   });
-  return { colors: Array.from(colorSet), pathCount: paths.length };
+  const colors: ColorStat[] = Array.from(map.entries())
+    .map(([color, v]) => ({ color, count: v.count, weight: v.weight }))
+    .sort((a, b) => b.weight - a.weight);
+  return { colors, pathCount: paths.length };
 }
 
 export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [fileName, setFileName] = useState<string>('vector');
+  const [rawImageBytes, setRawImageBytes] = useState<Uint8Array | null>(null);
+  const [rawOriginalUrl, setRawOriginalUrl] = useState<string | null>(null);
   const [imageBytes, setImageBytes] = useState<Uint8Array | null>(null);
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
+  const [bgRemoved, setBgRemoved] = useState<boolean>(false);
+  const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
   const [imageSize, setImageSize] = useState<{
     width: number;
     height: number;
   } | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewportMode>('compare');
+  const [canvasBg, setCanvasBg] = useState<CanvasBg>('checker');
+  const [hasTransparency, setHasTransparency] = useState<boolean | null>(null);
   const [options, setOptions] = useState<VTracerOptions>(DEFAULT_OPTIONS);
   const [activePreset, setActivePreset] = useState<VisualPresetId | null>(null);
   const [autoConvert, setAutoConvert] = useState<boolean>(true);
   const [svg, setSvg] = useState<string | null>(null);
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
+  const [copied, setCopied] = useState<boolean>(false);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(
     null
   );
@@ -68,14 +93,35 @@ export default function Home() {
     const img = new Image();
     img.onload = () => {
       setImageSize({ width: img.naturalWidth, height: img.naturalHeight });
+      const c = document.createElement('canvas');
+      const sw = Math.min(64, img.naturalWidth);
+      const sh = Math.min(64, img.naturalHeight);
+      c.width = sw;
+      c.height = sh;
+      const ctx = c.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, sw, sh);
+        const data = ctx.getImageData(0, 0, sw, sh).data;
+        let transparentCount = 0;
+        for (let i = 3; i < data.length; i += 4) {
+          if (data[i] < 240) transparentCount++;
+        }
+        setHasTransparency(transparentCount > sw * sh * 0.02);
+      }
     };
     img.src = url;
 
     setFileName(baseName);
+    setRawImageBytes(buffer);
     setImageBytes(buffer);
+    setBgRemoved(false);
     setSvg(null);
-    setOriginalUrl((prev) => {
+    setRawOriginalUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
+      return url;
+    });
+    setOriginalUrl((prev) => {
+      if (prev && prev !== url) URL.revokeObjectURL(prev);
       return url;
     });
   }, []);
@@ -174,20 +220,77 @@ export default function Home() {
 
   const handleCopy = async () => {
     if (!svg) return;
-    await navigator.clipboard.writeText(svg);
-    showToast('SVG copied to clipboard');
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(svg);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = svg;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+      showToast('SVG copied to clipboard');
+    } catch {
+      showToast('Failed to copy SVG', true);
+    }
+  };
+
+  const handleRemoveBackground = async () => {
+    if (!rawOriginalUrl || isRemovingBg) return;
+    setIsRemovingBg(true);
+    try {
+      const { bytes, url } = await removeEdgeBackground(rawOriginalUrl);
+      setOriginalUrl((prev) => {
+        if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
+        return url;
+      });
+      setImageBytes(bytes);
+      setBgRemoved(true);
+      setCanvasBg('checker');
+      showToast('Background removed');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setIsRemovingBg(false);
+    }
+  };
+
+  const handleUndoBackground = () => {
+    if (!rawImageBytes || !rawOriginalUrl) return;
+    setOriginalUrl((prev) => {
+      if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
+      return rawOriginalUrl;
+    });
+    setImageBytes(rawImageBytes);
+    setBgRemoved(false);
+    showToast('Background restored');
   };
 
   const handleResetAll = () => {
     runCounter.current += 1;
     cancelActiveTrace();
     setOriginalUrl((prev) => {
+      if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setRawOriginalUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
     setFileName('vector');
+    setRawImageBytes(null);
     setImageBytes(null);
+    setBgRemoved(false);
     setImageSize(null);
+    setHasTransparency(null);
+    setCanvasBg('checker');
     setSvg(null);
     setIsConverting(false);
     setDurationMs(null);
@@ -213,9 +316,16 @@ export default function Home() {
 
       <header className="topbar">
         <div className="brand">
-          <div className="brand-mark">V</div>
+          <div className="brand-mark">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src="/logo.svg"
+              alt="cloudSVG"
+              style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+            />
+          </div>
           <div>
-            <div className="brand-name">VTracer</div>
+            <div className="brand-name">cloudSVG</div>
             <div className="brand-sub">Local WASM Vectorizer</div>
           </div>
         </div>
@@ -263,7 +373,7 @@ export default function Home() {
             onClick={handleCopy}
             className="btn accent"
           >
-            Copy SVG
+            {copied ? 'Copied!' : 'Copy SVG'}
           </button>
 
           <button
@@ -281,10 +391,15 @@ export default function Home() {
         <PalettePanel
           options={options}
           onChange={handleOptionsChange}
-          svg={svg}
-          extractedColors={svgInfo.colors}
+          colorStats={svgInfo.colors}
           onReplaceColor={handleReplaceColor}
-          onCopySvg={handleCopy}
+          canvasBg={canvasBg}
+          onChangeCanvasBg={setCanvasBg}
+          hasTransparency={hasTransparency}
+          bgRemoved={bgRemoved}
+          isRemovingBg={isRemovingBg}
+          onRemoveBackground={handleRemoveBackground}
+          onUndoBackground={handleUndoBackground}
         />
 
         <PreviewCanvas
@@ -292,9 +407,15 @@ export default function Home() {
           imageSize={imageSize}
           svg={svg}
           mode={viewMode}
+          canvasBg={canvasBg}
           isConverting={isConverting}
           onFileSelect={handleFile}
           stats={stats}
+          hasTransparency={hasTransparency}
+          bgRemoved={bgRemoved}
+          isRemovingBg={isRemovingBg}
+          onRemoveBackground={handleRemoveBackground}
+          onUndoBackground={handleUndoBackground}
         />
 
         <ControlPanel

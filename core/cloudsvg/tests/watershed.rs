@@ -1,8 +1,8 @@
 //! Watershed frontend: partition invariants, the detail dial, small-basin
 //! absorption, and the hierarchy stack / cached re-cut behavior.
 
-use vtracer::frontend::{Frontend, WatershedFrontend, WatershedHierarchy};
-use vtracer::{Color, ColorImage, Clustering, Config, Hierarchical, Segmentation, Session};
+use cloudsvg::frontend::{Frontend, WatershedFrontend, WatershedHierarchy};
+use cloudsvg::{Color, ColorImage, Clustering, Config, Hierarchical, Segmentation, Session};
 
 fn image(w: usize, h: usize, f: impl Fn(usize, usize) -> (u8, u8, u8)) -> ColorImage {
     let mut pixels = Vec::with_capacity(w * h * 4);

@@ -1,7 +1,7 @@
 //! Two-phase pipeline: cache the expensive segmentation, re-run the cheap
 //! downstream stages with different parameters (the interactive tuning loop).
 
-use vtracer::{ColorImage, Config, FitMode};
+use cloudsvg::{ColorImage, Config, FitMode};
 
 /// A few colored blocks — several clusters, a few holes.
 fn blocks() -> ColorImage {

@@ -1,10 +1,10 @@
-import init, { vectorize_bytes } from '/wasm/vtracer_wasm.js';
+import init, { vectorize_bytes } from '/wasm/cloudsvg_wasm.js';
 
 let ready = null;
 
 async function ensureInit() {
   if (!ready) {
-    ready = init('/wasm/vtracer_wasm_bg.wasm');
+    ready = init('/wasm/cloudsvg_wasm_bg.wasm');
   }
   await ready;
 }

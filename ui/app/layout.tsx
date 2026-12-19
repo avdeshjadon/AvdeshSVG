@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import "./responsive.css";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -13,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "VTracer Studio — Raster to Vector (SVG)",
-  description: "Client-side raster image to SVG vectorizer powered by vtracer WebAssembly",
+  title: "cloudSVG — Raster to Vector (SVG)",
+  description: "Client-side raster image to SVG vectorizer powered by cloudSVG",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

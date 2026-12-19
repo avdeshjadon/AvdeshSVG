@@ -7,7 +7,7 @@
 use std::io::Cursor;
 
 use serde::Deserialize;
-use vtracer::{Color, ColorImage, Config};
+use cloudsvg::{Color, ColorImage, Config};
 use wasm_bindgen::prelude::*;
 
 /// Conversion options; a subset may be provided from JS (camelCase). Anything
@@ -70,9 +70,9 @@ fn config_from(options: JsValue) -> Result<Config, JsValue> {
     };
 
     let mut config = match opts.preset.as_deref() {
-        Some("bw") => Config::from_preset(vtracer::Preset::Bw),
-        Some("poster") => Config::from_preset(vtracer::Preset::Poster),
-        Some("photo") => Config::from_preset(vtracer::Preset::Photo),
+        Some("bw") => Config::from_preset(cloudsvg::Preset::Bw),
+        Some("poster") => Config::from_preset(cloudsvg::Preset::Poster),
+        Some("photo") => Config::from_preset(cloudsvg::Preset::Photo),
         Some(other) => return Err(err(format!("unknown preset `{other}`"))),
         None => Config::default(),
     };
@@ -233,7 +233,7 @@ fn de_antialias(pixels: &mut [u8], width: usize, height: usize) {
 
 fn to_svg(config: Config, mut img: ColorImage) -> Result<String, JsValue> {
     clean_alpha_fringe(&mut img.pixels);
-    if config.mode != vtracer::FitMode::Pixel {
+    if config.mode != cloudsvg::FitMode::Pixel {
         de_antialias(&mut img.pixels, img.width, img.height);
     }
     config.build().map_err(err)?.to_svg(&img).map_err(err)

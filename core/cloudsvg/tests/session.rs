@@ -2,7 +2,7 @@
 //! parameter changes — verified both at the key level and end-to-end.
 
 use visioncortex::Color;
-use vtracer::{
+use cloudsvg::{
     CancelToken, Clustering, ColorImage, Config, FitMode, Hierarchical, Session,
 };
 
@@ -45,7 +45,7 @@ fn segment_key_tracks_only_clustering_params() {
             ..base.clone()
         },
         Config {
-            hierarchical: vtracer::Hierarchical::Cutout,
+            hierarchical: cloudsvg::Hierarchical::Cutout,
             ..base.clone()
         },
         Config {
@@ -75,11 +75,11 @@ fn segment_key_tracks_only_clustering_params() {
             ..base.clone()
         },
         Config {
-            clustering: vtracer::Clustering::Binary,
+            clustering: cloudsvg::Clustering::Binary,
             ..base.clone()
         },
         Config {
-            clustering: vtracer::Clustering::Watershed,
+            clustering: cloudsvg::Clustering::Watershed,
             ..base.clone()
         },
         Config {

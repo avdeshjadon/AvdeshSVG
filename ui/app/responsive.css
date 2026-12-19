@@ -1,0 +1,105 @@
+/* Responsive layout overrides for Tablet and Mobile viewports */
+
+@media (max-width: 1120px) {
+  .layout {
+    grid-template-columns: 248px minmax(0, 1fr) 280px;
+  }
+  .brand {
+    min-width: 0;
+  }
+  .brand-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 860px) {
+  html,
+  body {
+    height: auto;
+    min-height: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    gap: 10px;
+  }
+
+  .top-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    height: auto;
+  }
+
+  .workspace {
+    order: 1;
+    height: 62vh;
+    min-height: 360px;
+    padding: 10px 12px;
+  }
+
+  .right-panel {
+    order: 2;
+    border-left: 0;
+    border-top: 2px solid var(--ink);
+    overflow-y: visible;
+  }
+
+  .left-panel {
+    order: 3;
+    border-right: 0;
+    border-top: 2px solid var(--ink);
+    overflow-y: visible;
+  }
+
+  .bubble-stage {
+    height: 250px;
+  }
+}
+
+@media (max-width: 520px) {
+  .topbar {
+    padding: 10px;
+  }
+
+  .top-actions {
+    gap: 6px;
+  }
+
+  .segmented button {
+    padding: 6px 9px;
+    font-size: 11px;
+  }
+
+  .btn {
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  .workspace {
+    height: 54vh;
+    min-height: 300px;
+    padding: 8px;
+  }
+
+  .welcome-card {
+    width: 94%;
+    padding: 36px 20px;
+  }
+
+  .welcome-icon {
+    width: 72px;
+    height: 72px;
+  }
+
+  .preset-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -2,8 +2,8 @@
 
 use std::cell::Cell;
 
-use vtracer::progress::{CancelToken, Phase, Progress};
-use vtracer::{ColorImage, Config, Error};
+use cloudsvg::progress::{CancelToken, Phase, Progress};
+use cloudsvg::{ColorImage, Config, Error};
 
 /// A checkerboard of two colors — enough clusters that segmentation runs a few
 /// batches, so incremental progress and mid-run cancellation are observable.

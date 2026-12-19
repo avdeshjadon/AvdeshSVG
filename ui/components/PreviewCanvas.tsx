@@ -9,9 +9,15 @@ interface PreviewCanvasProps {
   imageSize: { width: number; height: number } | null;
   svg: string | null;
   mode: ViewportMode;
+  canvasBg: 'checker' | 'light' | 'dark';
   isConverting: boolean;
   onFileSelect: (file: File) => void;
   stats: { paths: number; kb: string; durationMs: number | null } | null;
+  hasTransparency: boolean | null;
+  bgRemoved: boolean;
+  isRemovingBg: boolean;
+  onRemoveBackground: () => void;
+  onUndoBackground: () => void;
 }
 
 export default function PreviewCanvas({
@@ -19,9 +25,15 @@ export default function PreviewCanvas({
   imageSize,
   svg,
   mode,
+  canvasBg,
   isConverting,
   onFileSelect,
   stats,
+  hasTransparency,
+  bgRemoved,
+  isRemovingBg,
+  onRemoveBackground,
+  onUndoBackground,
 }: PreviewCanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const svgLayerRef = useRef<HTMLDivElement>(null);
@@ -233,6 +245,7 @@ export default function PreviewCanvas({
         ref={viewportRef}
         className={`viewport ${isDraggingStage ? 'dragging' : ''}`}
         data-mode={mode}
+        data-bg={canvasBg}
         style={{ '--split': `${split}%` } as React.CSSProperties}
         onWheel={handleWheel}
         onPointerDown={handleStagePointerDown}
@@ -252,7 +265,7 @@ export default function PreviewCanvas({
             : ''}
         </div>
 
-        {(isConverting || activeStreamProgress) && (
+        {(isConverting || activeStreamProgress) ? (
           <div className="analyzing-pill">
             <span className="analyzing-spinner" />
             <span>
@@ -261,7 +274,38 @@ export default function PreviewCanvas({
                 : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
             </span>
           </div>
-        )}
+        ) : originalUrl && hasTransparency !== null ? (
+          <div
+            className="bg-action-wrap"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {bgRemoved ? (
+              <div className="bg-action-pill removed">
+                <span>BG Removed</span>
+                <button
+                  type="button"
+                  onClick={onUndoBackground}
+                  className="bg-pill-btn"
+                >
+                  Undo
+                </button>
+              </div>
+            ) : hasTransparency ? (
+              <div className="bg-action-pill muted">
+                <span>No Background Available</span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={isRemovingBg}
+                onClick={onRemoveBackground}
+                className="bg-action-pill action"
+              >
+                {isRemovingBg ? 'Removing BG…' : 'Remove Background'}
+              </button>
+            )}
+          </div>
+        ) : null}
 
         <div className="zoom-readout">{Math.round(scale * 100)}%</div>
 
@@ -339,39 +383,22 @@ export default function PreviewCanvas({
         )}
 
         <div className="welcome" hidden={Boolean(originalUrl) && !isDragOver}>
-          <div className="welcome-card">
-            <div className="welcome-icon" aria-hidden="true">
-              <svg
-                width="32"
-                height="32"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="#101828"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M12 16V8" />
-                <path d="m8.5 11.5 3.5-3.5 3.5 3.5" />
-                <path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25" />
-              </svg>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="welcome-card"
+          >
+            <div className="welcome-icon">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src="/logo.svg"
+                alt="cloudSVG"
+                style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+              />
             </div>
-            <h1>VTracer</h1>
-            <p>
-              Drop any PNG, JPEG, GIF, BMP, or WebP image here to vectorize it
-              into crisp SVG paths locally in your browser.
-            </p>
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="btn primary large"
-            >
-              Open Image
-            </button>
-            <p className="hint">
-              Tip: You can also paste an image with Ctrl+V / Cmd+V
-            </p>
-          </div>
+            <h1>Drag and Drop</h1>
+            <p className="welcome-formats">PNG • JPG • GIF • BMP • WebP</p>
+          </button>
         </div>
       </div>
     </section>

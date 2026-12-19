@@ -1,7 +1,7 @@
 //! Binary thresholding: tunable fixed cutoff and Bradley–Roth adaptive.
 
-use vtracer::frontend::{BinaryFrontend, Frontend};
-use vtracer::{ColorImage, Threshold};
+use cloudsvg::frontend::{BinaryFrontend, Frontend};
+use cloudsvg::{ColorImage, Threshold};
 
 fn gray(w: usize, h: usize, f: impl Fn(usize, usize) -> u8) -> ColorImage {
     let mut pixels = Vec::with_capacity(w * h * 4);

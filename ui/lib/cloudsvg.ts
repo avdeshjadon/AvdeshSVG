@@ -47,7 +47,7 @@ export const DEFAULT_OPTIONS: Required<
 } = {
   preset: undefined,
   clustering: 'color-cluster',
-  hierarchical: 'cutout',
+  hierarchical: 'stacked',
   mode: 'spline',
   filterSpeckle: 4,
   colorPrecision: 6,

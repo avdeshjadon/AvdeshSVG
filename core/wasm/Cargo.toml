@@ -1,6 +1,6 @@
 [package]
-name = "vtracer-wasm"
-description = "WebAssembly core for the vtracer Node.js package."
+name = "cloudsvg-wasm"
+description = "WebAssembly core for cloudSVG."
 version = "1.0.0"
 authors = ["Chris Tsang <tyt2y7@gmail.com>"]
 edition = "2024"
@@ -15,7 +15,7 @@ repository = "https://github.com/visioncortex/vtracer/"
 crate-type = ["cdylib"]
 
 [dependencies]
-vtracer = { version = "1.0.0", path = "../vtracer" }
+cloudsvg = { version = "1.0.0", path = "../cloudsvg" }
 wasm-bindgen = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde-wasm-bindgen = "0.6"

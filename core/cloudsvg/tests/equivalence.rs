@@ -10,7 +10,7 @@
 //! `resvg` is a dev-dependency, so this never enters a wasm build.
 
 use resvg::{tiny_skia, usvg};
-use vtracer::{ColorImage, Config, FitMode, Hierarchical};
+use cloudsvg::{ColorImage, Config, FitMode, Hierarchical};
 
 /// A few smooth colored discs on a background — curved boundaries, limited
 /// boundary length, no thin (1px) features.
@@ -104,7 +104,7 @@ fn neighbor_diff(img: &[u8], i: usize, j: usize) -> u8 {
     (0..4).map(|c| img[i + c].abs_diff(img[j + c])).max().unwrap_or(0)
 }
 
-fn assert_equivalent_with(mode: FitMode, clustering: vtracer::Clustering) {
+fn assert_equivalent_with(mode: FitMode, clustering: cloudsvg::Clustering) {
     let (w, h) = (96usize, 96usize);
     let img = blobs(w, h);
 
@@ -154,7 +154,7 @@ fn assert_equivalent_with(mode: FitMode, clustering: vtracer::Clustering) {
 }
 
 fn assert_equivalent(mode: FitMode) {
-    assert_equivalent_with(mode, vtracer::Clustering::ColorCluster);
+    assert_equivalent_with(mode, cloudsvg::Clustering::ColorCluster);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn stacked_and_cutout_agree_in_interiors_pixel() {
 #[test]
 fn watershed_stacked_and_cutout_agree_in_interiors() {
     for mode in [FitMode::Pixel, FitMode::Spline] {
-        assert_equivalent_with(mode, vtracer::Clustering::Watershed);
+        assert_equivalent_with(mode, cloudsvg::Clustering::Watershed);
     }
 }
 
@@ -193,7 +193,7 @@ fn rasterize_on(svg: &str, w: u32, h: u32, bg: [u8; 4]) -> Vec<u8> {
 /// solid layers overdraw with no gaps, so nothing shows through. Show-through
 /// (backdrop-dependent pixels away from the canvas edge) means seams — which is
 /// exactly the hole-punching bug this guards against.
-fn assert_no_seams(clustering: vtracer::Clustering) {
+fn assert_no_seams(clustering: cloudsvg::Clustering) {
     let (w, h) = (96usize, 96usize);
     let img = blobs(w, h); // background fills the whole canvas
     let svg = Config {
@@ -229,12 +229,12 @@ fn assert_no_seams(clustering: vtracer::Clustering) {
 
 #[test]
 fn stacked_has_no_seams() {
-    assert_no_seams(vtracer::Clustering::ColorCluster);
+    assert_no_seams(cloudsvg::Clustering::ColorCluster);
 }
 
 /// The watershed frontend emits disjoint region masks; its full-canvas solid
 /// background layer is what restores overdraw. This guards that construction.
 #[test]
 fn watershed_stacked_has_no_seams() {
-    assert_no_seams(vtracer::Clustering::Watershed);
+    assert_no_seams(cloudsvg::Clustering::Watershed);
 }

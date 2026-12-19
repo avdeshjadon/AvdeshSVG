@@ -1,6 +1,6 @@
 //! End-to-end pipeline smoke tests over synthetic images.
 
-use vtracer::{ColorImage, Clustering, Config, FitMode, Hierarchical};
+use cloudsvg::{ColorImage, Clustering, Config, FitMode, Hierarchical};
 
 /// Build a `size × size` image split into two vertical color bands.
 fn two_band_image(size: usize) -> ColorImage {

@@ -1,5 +1,5 @@
 {
-  "name": "@visioncortex/vtracer",
+  "name": "cloudsvg-wasm",
   "version": "1.0.0",
   "description": "Raster to vector graphics converter (SVG). WebAssembly build of the vtracer framework — no native dependencies.",
   "main": "index.js",
