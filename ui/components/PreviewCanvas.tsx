@@ -7,6 +7,7 @@ export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
 
 interface PreviewCanvasProps {
   originalUrl: string | null;
+  enhancerBeforeUrl?: string | null;
   enhancedUrl: string | null;
   isEnhancing: boolean;
   enhanceProgress?: string | null;
@@ -38,6 +39,7 @@ interface PreviewCanvasProps {
 
 export default function PreviewCanvas({
   originalUrl,
+  enhancerBeforeUrl,
   enhancedUrl,
   isEnhancing,
   enhanceProgress,
@@ -483,7 +485,15 @@ export default function PreviewCanvas({
             }}
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img className="source-img" src={originalUrl} alt="Original" />
+            <img
+              className="source-img"
+              src={
+                mode === 'enhance' && enhancerBeforeUrl
+                  ? enhancerBeforeUrl
+                  : originalUrl
+              }
+              alt="Original"
+            />
             {mode === 'enhance' && (
               /* eslint-disable-next-line @next/next/no-img-element */
               <img

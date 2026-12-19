@@ -644,6 +644,30 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   cursor: pointer;
 }
 
+.enhanced-active-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--mint);
+  box-shadow: 2px 2px 0 var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+.enhanced-revert-btn {
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  padding: 1px 7px;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+.enhanced-revert-btn:hover { background: var(--yellow); }
+
 .enhancer-center-pill {
   display: inline-flex;
   align-items: center;

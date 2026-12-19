@@ -61,6 +61,7 @@ export default function Home() {
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
   const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
   const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
+  const [usingEnhanced, setUsingEnhanced] = useState<boolean>(false);
   const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
   const [enhanceProgress, setEnhanceProgress] = useState<string | null>(null);
   const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
@@ -126,6 +127,7 @@ export default function Home() {
     setRawImageBytes(buffer);
     setImageBytes(buffer);
     setBgRemoved(false);
+    setUsingEnhanced(false);
     setEnhancedBytes(null);
     setEnhancedUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -136,10 +138,7 @@ export default function Home() {
       if (prev) URL.revokeObjectURL(prev);
       return url;
     });
-    setOriginalUrl((prev) => {
-      if (prev && prev !== url) URL.revokeObjectURL(prev);
-      return url;
-    });
+    setOriginalUrl(url);
   }, []);
 
   useEffect(() => {
@@ -193,9 +192,9 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [imageBytes, options, autoConvert, convert]);
 
-  // Run local RealESR-AnimeVideo-v3 AI enhancement when Enhancer tab is active
+  // Run local RealESRGAN_x4plus_anime_6B AI enhancement when Enhancer tab is active
   useEffect(() => {
-    if (viewMode !== 'enhance' || !originalUrl || enhanceUpscale <= 1) {
+    if (viewMode !== 'enhance' || !rawOriginalUrl || enhanceUpscale <= 1) {
       return;
     }
 
@@ -205,7 +204,7 @@ export default function Home() {
       setEnhanceProgress('Loading AI…');
       try {
         const res = await aiEnhanceImage(
-          originalUrl,
+          rawOriginalUrl,
           enhanceUpscale as 2 | 4,
           enhanceDeblur,
           (done, total) => {
@@ -220,7 +219,7 @@ export default function Home() {
           return;
         }
         setEnhancedUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev);
+          if (prev && prev !== originalUrl) URL.revokeObjectURL(prev);
           return res.url;
         });
         setEnhancedBytes(res.bytes);
@@ -241,7 +240,7 @@ export default function Home() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [viewMode, originalUrl, enhanceUpscale, enhanceDeblur, showToast]);
+  }, [viewMode, rawOriginalUrl, originalUrl, enhanceUpscale, enhanceDeblur, showToast]);
 
   const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
 
@@ -309,12 +308,15 @@ export default function Home() {
   };
 
   const handleRemoveBackground = async () => {
-    if (!rawOriginalUrl || isRemovingBg) return;
+    const baseUrl = usingEnhanced && enhancedUrl ? enhancedUrl : rawOriginalUrl;
+    if (!baseUrl || isRemovingBg) return;
     setIsRemovingBg(true);
     try {
-      const { bytes, url } = await removeEdgeBackground(rawOriginalUrl);
+      const { bytes, url } = await removeEdgeBackground(baseUrl);
       setOriginalUrl((prev) => {
-        if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
+        if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+          URL.revokeObjectURL(prev);
+        }
         return url;
       });
       setImageBytes(bytes);
@@ -329,12 +331,16 @@ export default function Home() {
   };
 
   const handleUndoBackground = () => {
-    if (!rawImageBytes || !rawOriginalUrl) return;
+    const baseBytes = usingEnhanced && enhancedBytes ? enhancedBytes : rawImageBytes;
+    const baseUrl = usingEnhanced && enhancedUrl ? enhancedUrl : rawOriginalUrl;
+    if (!baseBytes || !baseUrl) return;
     setOriginalUrl((prev) => {
-      if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
-      return rawOriginalUrl;
+      if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+        URL.revokeObjectURL(prev);
+      }
+      return baseUrl;
     });
-    setImageBytes(rawImageBytes);
+    setImageBytes(baseBytes);
     setBgRemoved(false);
     showToast('Background restored');
   };
@@ -344,10 +350,16 @@ export default function Home() {
     cancelActiveTrace();
     clearAiCache();
     setOriginalUrl((prev) => {
-      if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
+      if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+        URL.revokeObjectURL(prev);
+      }
       return null;
     });
     setRawOriginalUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setEnhancedUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
@@ -355,6 +367,8 @@ export default function Home() {
     setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
+    setEnhancedBytes(null);
+    setUsingEnhanced(false);
     setBgRemoved(false);
     setImageSize(null);
     setHasTransparency(null);
@@ -376,14 +390,28 @@ export default function Home() {
     a.click();
   };
 
+  const handleRevertToOriginalImage = () => {
+    if (!rawImageBytes || !rawOriginalUrl) return;
+    cancelActiveTrace();
+    runCounter.current += 1;
+    setSvg(null);
+    setUsingEnhanced(false);
+    setBgRemoved(false);
+    setOriginalUrl(rawOriginalUrl);
+    setImageBytes(rawImageBytes);
+    if (!autoConvert) {
+      convert(rawImageBytes, options);
+    }
+    showToast('Switched back to original image');
+  };
+
   const handleGenerateForEnhanced = () => {
-    const targetBytes =
-      enhanceUpscale > 1 && enhancedBytes ? enhancedBytes : imageBytes;
+    const hasEnhanced = enhanceUpscale > 1 && Boolean(enhancedBytes && enhancedUrl);
+    const targetBytes = hasEnhanced ? enhancedBytes! : imageBytes;
     if (!targetBytes) return;
     cancelActiveTrace();
     runCounter.current += 1;
     setSvg(null);
-    const hasEnhanced = enhanceUpscale > 1 && Boolean(enhancedBytes);
     const nextOpts: VTracerOptions = {
       ...options,
       upscale: 1,
@@ -399,7 +427,10 @@ export default function Home() {
         : {}),
     };
     const isSameBytes = targetBytes === imageBytes;
-    if (hasEnhanced && enhancedBytes) {
+    if (hasEnhanced && enhancedBytes && enhancedUrl) {
+      setUsingEnhanced(true);
+      setBgRemoved(false);
+      setOriginalUrl(enhancedUrl);
       setImageBytes(enhancedBytes);
     }
     setOptions(nextOpts);
@@ -454,6 +485,20 @@ export default function Home() {
         </button>
 
         <div className="top-actions">
+          {usingEnhanced && (
+            <div className="enhanced-active-pill">
+              <span>You are using enhanced image</span>
+              <button
+                type="button"
+                onClick={handleRevertToOriginalImage}
+                className="enhanced-revert-btn"
+                title="Switch back to original uploaded image"
+              >
+                Original
+              </button>
+            </div>
+          )}
+
           <div className="segmented">
             {(
               [
@@ -528,6 +573,7 @@ export default function Home() {
 
         <PreviewCanvas
           originalUrl={originalUrl}
+          enhancerBeforeUrl={rawOriginalUrl}
           enhancedUrl={activeEnhancedUrl}
           isEnhancing={activeIsEnhancing}
           enhanceProgress={activeEnhanceProgress}
