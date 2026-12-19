@@ -63,7 +63,7 @@ export default function Home() {
   const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
   const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
   const [enhanceProgress, setEnhanceProgress] = useState<string | null>(null);
-  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4 | 8>(4);
+  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
   const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
   const [imageSize, setImageSize] = useState<{
     width: number;
@@ -205,7 +205,7 @@ export default function Home() {
       try {
         const res = await aiEnhanceImage(
           originalUrl,
-          enhanceUpscale as 2 | 4 | 8,
+          enhanceUpscale as 2 | 4,
           enhanceDeblur,
           (done, total) => {
             if (!controller.signal.aborted) {

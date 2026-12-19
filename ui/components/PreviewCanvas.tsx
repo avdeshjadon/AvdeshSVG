@@ -10,9 +10,9 @@ interface PreviewCanvasProps {
   enhancedUrl: string | null;
   isEnhancing: boolean;
   enhanceProgress?: string | null;
-  enhanceUpscale: 1 | 2 | 4 | 8;
+  enhanceUpscale: 1 | 2 | 4;
   enhanceDeblur: number;
-  onChangeEnhanceUpscale: (val: 1 | 2 | 4 | 8) => void;
+  onChangeEnhanceUpscale: (val: 1 | 2 | 4) => void;
   onChangeEnhanceDeblur: (val: number) => void;
   onGenerateForEnhanced: () => void;
   imageSize: { width: number; height: number } | null;
@@ -305,7 +305,7 @@ export default function PreviewCanvas({
           {mode === 'enhance' && originalUrl && (
             <div className="enhancer-center-pill">
               <div className="segmented mini-pill">
-                {([1, 2, 4, 8] as const).map((scaleVal) => (
+                {([1, 2, 4] as const).map((scaleVal) => (
                   <button
                     key={scaleVal}
                     type="button"

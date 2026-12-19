@@ -16,7 +16,7 @@ async function getSession(): Promise<{
   }
   if (!sessionPromise) {
     sessionPromise = ortModule.InferenceSession.create(
-      '/models/realesr-animevideov3-x4.onnx',
+      '/models/RealESRGAN_x4plus_anime_6B.onnx',
       {
         executionProviders: ['wasm'],
         graphOptimizationLevel: 'all',
@@ -40,7 +40,7 @@ export interface AiEnhanceResult {
  */
 export async function aiEnhanceImage(
   imageUrl: string,
-  targetScale: 2 | 4 | 8,
+  targetScale: 2 | 4,
   deblurStrength: number,
   onProgress?: (done: number, total: number) => void,
   signal?: AbortSignal
@@ -54,8 +54,8 @@ export async function aiEnhanceImage(
 
   if (signal?.aborted) throw new Error('CANCELLED');
 
-  // Cap source longest side to 960px so 4x output stays <= 3840px (4K) and finishes in a few seconds
-  const maxSrcDim = 960;
+  // Cap source longest side to 768px so 4x output stays <= 3072px and finishes smoothly
+  const maxSrcDim = 768;
   const origW = img.naturalWidth;
   const origH = img.naturalHeight;
   const preScale = Math.min(1, maxSrcDim / Math.max(origW, origH));
@@ -93,8 +93,8 @@ export async function aiEnhanceImage(
     outRgba[i] = alpha4xData[i];
   }
 
-  const tileSize = 192;
-  const pad = 12;
+  const tileSize = 128;
+  const pad = 8;
   const cols = Math.ceil(srcW / tileSize);
   const rows = Math.ceil(srcH / tileSize);
   const totalTiles = cols * rows;
