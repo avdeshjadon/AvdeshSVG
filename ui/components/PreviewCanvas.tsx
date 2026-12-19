@@ -3,15 +3,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FitMode } from '@/lib/cloudsvg';
 
-export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance' | 'ai';
+export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
 
 interface PreviewCanvasProps {
   originalUrl: string | null;
   enhancerBeforeUrl?: string | null;
   enhancedUrl: string | null;
-  aiOutlineUrl?: string | null;
   isEnhancing: boolean;
-  isExtractingOutlines?: boolean;
   enhanceProgress?: string | null;
   enhanceUpscale: 1 | 2 | 4;
   enhanceDeblur: number;
@@ -19,7 +17,6 @@ interface PreviewCanvasProps {
   onChangeEnhanceDeblur: (val: number) => void;
   onGenerateForEnhanced: () => void;
   onDownloadEnhanced: () => void;
-  onExtractAiOutlines?: () => void;
   hasEnhanced: boolean;
   imageSize: { width: number; height: number } | null;
   svg: string | null;
@@ -44,9 +41,7 @@ export default function PreviewCanvas({
   originalUrl,
   enhancerBeforeUrl,
   enhancedUrl,
-  aiOutlineUrl,
   isEnhancing,
-  isExtractingOutlines,
   enhanceProgress,
   enhanceUpscale,
   enhanceDeblur,
@@ -54,7 +49,6 @@ export default function PreviewCanvas({
   onChangeEnhanceDeblur,
   onGenerateForEnhanced,
   onDownloadEnhanced,
-  onExtractAiOutlines,
   hasEnhanced,
   imageSize,
   svg,
@@ -277,9 +271,7 @@ export default function PreviewCanvas({
         ? 'Vector'
         : mode === 'enhance'
           ? 'Before / After'
-          : mode === 'ai'
-            ? 'AI Outlines'
-            : 'Outlines';
+          : 'Outlines';
 
   const activeStreamProgress = svg ? streamProgress : null;
 
@@ -323,15 +315,9 @@ export default function PreviewCanvas({
               ? isEnhancing
                 ? ` • ${enhanceProgress || 'Enhancing…'}`
                 : ` • ${enhanceUpscale === 1 ? '1x' : `${enhanceUpscale}x AI`}`
-              : mode === 'ai'
-                ? isExtractingOutlines
-                  ? ' • Extracting…'
-                  : aiOutlineUrl
-                    ? ' • Ready'
-                    : ' • Preview'
-                : stats && !isConverting && !activeStreamProgress
-                  ? ` • ${stats.paths} paths • ${stats.kb} KB`
-                  : ''}
+              : stats && !isConverting && !activeStreamProgress
+                ? ` • ${stats.paths} paths • ${stats.kb} KB`
+                : ''}
           </div>
 
           {/* Center Upscale & Deblur Pill in Enhancer Mode */}
@@ -365,7 +351,7 @@ export default function PreviewCanvas({
             </div>
           )}
 
-          {(isConverting || activeStreamProgress) && mode !== 'enhance' && mode !== 'ai' ? (
+          {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
             <div className="analyzing-pill">
               <span className="analyzing-spinner" />
               <span>
@@ -373,17 +359,6 @@ export default function PreviewCanvas({
                   ? 'Analyzing & tracing…'
                   : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
               </span>
-            </div>
-          ) : mode === 'ai' && originalUrl ? (
-            <div className="bg-action-wrap">
-              <button
-                type="button"
-                disabled={isExtractingOutlines}
-                onClick={onExtractAiOutlines}
-                className="bg-action-pill action"
-              >
-                {isExtractingOutlines ? 'Extracting…' : 'Extract Outlines'}
-              </button>
             </div>
           ) : mode === 'enhance' && originalUrl ? (
             <div className="bg-action-wrap">
@@ -525,14 +500,6 @@ export default function PreviewCanvas({
                 className="enhanced-img source-img"
                 src={enhancedUrl ?? originalUrl}
                 alt="Enhanced"
-              />
-            )}
-            {mode === 'ai' && (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                className="enhanced-img source-img"
-                src={aiOutlineUrl ?? originalUrl}
-                alt="AI Outlines"
               />
             )}
             <div
