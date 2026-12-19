@@ -1,12 +1,8 @@
-.venv/
-__pycache__/
-*.py[cod]
+target
+Cargo.lock
+!/core/Cargo.lock
+node_modules
+.next
+*.sublime*
+.vscode
 .DS_Store
-vendor/
-
-# Model weights and local model cache
-models/
-*.safetensors
-*.bin
-*.pt
-*.pth
