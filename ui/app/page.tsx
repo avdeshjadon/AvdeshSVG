@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ControlPanel from '@/components/ControlPanel';
+import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
 import { removeEdgeBackground } from '@/lib/background';
@@ -314,7 +315,11 @@ export default function Home() {
         }}
       />
 
-      <header className="topbar">
+      {!originalUrl ? (
+        <LandingPage onFileSelect={handleFile} />
+      ) : (
+        <>
+          <header className="topbar">
         <div className="brand">
           <div className="brand-mark">
             {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -418,18 +423,20 @@ export default function Home() {
           onUndoBackground={handleUndoBackground}
         />
 
-        <ControlPanel
-          options={options}
-          onChange={handleOptionsChange}
-          activePreset={activePreset}
-          onSelectPreset={handleSelectPreset}
-          autoConvert={autoConvert}
-          onToggleAutoConvert={setAutoConvert}
-          onConvertNow={() => imageBytes && convert(imageBytes, options)}
-          isConverting={isConverting}
-          hasImage={Boolean(imageBytes)}
-        />
-      </main>
+            <ControlPanel
+              options={options}
+              onChange={handleOptionsChange}
+              activePreset={activePreset}
+              onSelectPreset={handleSelectPreset}
+              autoConvert={autoConvert}
+              onToggleAutoConvert={setAutoConvert}
+              onConvertNow={() => imageBytes && convert(imageBytes, options)}
+              isConverting={isConverting}
+              hasImage={Boolean(imageBytes)}
+            />
+          </main>
+        </>
+      )}
 
       {toast && (
         <div className={`toast ${toast.isError ? 'error' : ''}`}>

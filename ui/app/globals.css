@@ -616,3 +616,204 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
 
 .toast { position: fixed; right: 18px; bottom: 18px; z-index: 50; max-width: 360px; padding: 10px 14px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; box-shadow: var(--shadow); font-size: 12px; font-weight: 650; }
 .toast.error { background: #fee4e2; color: var(--danger); }
+
+/* Landing Page (shown before an image is loaded) */
+.landing-shell {
+  height: 100vh;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--bg);
+  background-image: radial-gradient(#d8d3c6 1.25px, transparent 1.25px);
+  background-size: 20px 20px;
+}
+.landing-shell::-webkit-scrollbar { display: none; }
+
+.landing-nav {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.landing-main {
+  flex: 1;
+  width: 100%;
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 28px 24px 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 56px;
+}
+
+.landing-hero {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding-top: 20px;
+}
+
+.landing-title {
+  margin: 0 0 12px;
+  font-size: clamp(32px, 5vw, 52px);
+  font-weight: 850;
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+  color: var(--ink);
+  max-width: 660px;
+}
+
+.landing-subtitle {
+  margin: 0 0 34px;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--muted);
+  max-width: 500px;
+}
+
+.landing-dropcard {
+  width: min(500px, 100%);
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 20px;
+  box-shadow: 4px 4px 0 var(--ink);
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform .12s ease, box-shadow .12s ease, border-color .15s ease;
+}
+.landing-dropcard:hover,
+.landing-dropcard.dragging {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 var(--ink);
+  border-color: var(--accent);
+}
+
+.landing-drop-body {
+  padding: 40px 28px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.landing-drop-title {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+
+.landing-drop-sub {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.landing-link {
+  color: var(--accent);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.landing-drop-foot {
+  border-top: 1.5px solid var(--line);
+  background: #faf9f5;
+  padding: 12px 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: default;
+}
+
+.landing-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.landing-kbd kbd {
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+  padding: 2px 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.landing-example-btn {
+  border: 0;
+  background: transparent;
+  font-weight: 800;
+  font-size: 12px;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+}
+.landing-example-btn:hover {
+  background: var(--yellow);
+}
+
+.landing-features {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.feature-card {
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: 3px 3px 0 var(--ink);
+  padding: 18px;
+  text-align: left;
+}
+.feature-card h3 {
+  margin: 10px 0 6px;
+  font-size: 15px;
+  font-weight: 800;
+}
+.feature-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.feature-pill {
+  display: inline-flex;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  background: #ede9fe;
+  font-size: 11px;
+  font-weight: 800;
+}
+.feature-pill.yellow { background: var(--yellow); }
+.feature-pill.mint { background: var(--mint); }
+
+.landing-footer {
+  width: 100%;
+  padding: 18px 24px;
+  border-top: 1.5px solid var(--line);
+  background: rgba(255, 255, 255, 0.7);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
