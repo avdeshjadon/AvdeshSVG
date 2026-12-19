@@ -142,8 +142,8 @@ button:not(:disabled):active {
   width: 100%;
   height: 100%;
 }
-.source-img { object-fit: fill; user-select: none; pointer-events: none; }
-.svg-layer { pointer-events: none; }
+.source-img { object-fit: fill; user-select: none; pointer-events: none; will-change: clip-path; }
+.svg-layer { pointer-events: none; will-change: clip-path; }
 .svg-layer svg { width: 100%; height: 100%; display: block; overflow: hidden; }
 .svg-layer.highlight-pixels svg path,
 .svg-layer.highlight-pixels svg rect {
@@ -175,16 +175,27 @@ button:not(:disabled):active {
   top: 0;
   bottom: 0;
   left: var(--split);
-  width: 0;
-  border-left: 2px solid var(--ink);
+  width: 18px;
+  margin-left: -9px;
   z-index: 4;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: ew-resize;
   display: none;
+}
+.compare-divider::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 8px;
+  width: 2px;
+  background: var(--ink);
+  pointer-events: none;
 }
 .compare-divider .divider-handle {
   position: absolute;
   top: 50%;
-  left: -17px;
+  left: -8px;
   width: 34px;
   height: 34px;
   transform: translateY(-50%);

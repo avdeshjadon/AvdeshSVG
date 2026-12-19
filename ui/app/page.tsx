@@ -5,7 +5,7 @@ import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
-import { aiEnhanceImage } from '@/lib/aiEnhancer';
+import { aiEnhanceImage, clearAiCache } from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
 import {
   DEFAULT_OPTIONS,
@@ -121,6 +121,7 @@ export default function Home() {
     };
     img.src = url;
 
+    clearAiCache();
     setFileName(baseName);
     setRawImageBytes(buffer);
     setImageBytes(buffer);
@@ -341,6 +342,7 @@ export default function Home() {
   const handleResetAll = () => {
     runCounter.current += 1;
     cancelActiveTrace();
+    clearAiCache();
     setOriginalUrl((prev) => {
       if (prev && prev !== rawOriginalUrl) URL.revokeObjectURL(prev);
       return null;
@@ -366,6 +368,14 @@ export default function Home() {
     showToast('Everything reset');
   };
 
+  const handleDownloadEnhanced = () => {
+    if (!enhancedUrl) return;
+    const a = document.createElement('a');
+    a.href = enhancedUrl;
+    a.download = 'Cloud SVG.png';
+    a.click();
+  };
+
   const handleGenerateForEnhanced = () => {
     const targetBytes =
       enhanceUpscale > 1 && enhancedBytes ? enhancedBytes : imageBytes;
@@ -373,13 +383,23 @@ export default function Home() {
     cancelActiveTrace();
     runCounter.current += 1;
     setSvg(null);
+    const hasEnhanced = enhanceUpscale > 1 && Boolean(enhancedBytes);
     const nextOpts: VTracerOptions = {
       ...options,
       upscale: 1,
       deblur: 0,
+      ...(hasEnhanced && options.mode !== 'pixel'
+        ? {
+            filterSpeckle: Math.max(
+              options.filterSpeckle ?? 4,
+              enhanceUpscale === 4 ? 8 : 6
+            ),
+            maxIterations: Math.max(options.maxIterations ?? 10, 16),
+          }
+        : {}),
     };
     const isSameBytes = targetBytes === imageBytes;
-    if (enhanceUpscale > 1 && enhancedBytes) {
+    if (hasEnhanced && enhancedBytes) {
       setImageBytes(enhancedBytes);
     }
     setOptions(nextOpts);
@@ -516,6 +536,8 @@ export default function Home() {
           onChangeEnhanceUpscale={setEnhanceUpscale}
           onChangeEnhanceDeblur={setEnhanceDeblur}
           onGenerateForEnhanced={handleGenerateForEnhanced}
+          onDownloadEnhanced={handleDownloadEnhanced}
+          hasEnhanced={Boolean(activeEnhancedUrl)}
           imageSize={imageSize}
           svg={svg}
           mode={viewMode}

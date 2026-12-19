@@ -1,30 +1,34 @@
 'use client';
 
-import type * as OrtType from 'onnxruntime-web';
+let aiWorker: Worker | null = null;
+let aiJobId = 1;
+let activeAiReject: ((err: Error) => void) | null = null;
 
-let sessionPromise: Promise<OrtType.InferenceSession> | null = null;
-let ortModule: typeof OrtType | null = null;
+interface Cached4x {
+  imageUrl: string;
+  outRgba: Uint8ClampedArray;
+  out4xW: number;
+  out4xH: number;
+  origW: number;
+  origH: number;
+}
 
-async function getSession(): Promise<{
-  ort: typeof OrtType;
-  session: OrtType.InferenceSession;
-}> {
-  if (!ortModule) {
-    ortModule = await import('onnxruntime-web');
-    ortModule.env.wasm.wasmPaths = '/ort/';
-    ortModule.env.wasm.numThreads = 1;
+let cached4x: Cached4x | null = null;
+
+export function clearAiCache() {
+  cached4x = null;
+  cancelAiWorker();
+}
+
+function cancelAiWorker() {
+  if (aiWorker) {
+    aiWorker.terminate();
+    aiWorker = null;
   }
-  if (!sessionPromise) {
-    sessionPromise = ortModule.InferenceSession.create(
-      '/models/RealESRGAN_x4plus_anime_6B.onnx',
-      {
-        executionProviders: ['wasm'],
-        graphOptimizationLevel: 'all',
-      }
-    );
+  if (activeAiReject) {
+    activeAiReject(new Error('CANCELLED'));
+    activeAiReject = null;
   }
-  const session = await sessionPromise;
-  return { ort: ortModule, session };
 }
 
 export interface AiEnhanceResult {
@@ -35,8 +39,8 @@ export interface AiEnhanceResult {
 }
 
 /**
- * Enhances an image locally in the browser using RealESR-AnimeVideo-v3 (4x)
- * via ONNX Runtime Web (WebGPU + WASM fallback) with seamless overlapping tiles.
+ * Enhances an image locally in a background Web Worker using RealESRGAN_x4plus_anime_6B
+ * so the main UI thread (split slider, zoom, pan) stays 100% smooth at 60 FPS.
  */
 export async function aiEnhanceImage(
   imageUrl: string,
@@ -45,139 +49,146 @@ export async function aiEnhanceImage(
   onProgress?: (done: number, total: number) => void,
   signal?: AbortSignal
 ): Promise<AiEnhanceResult> {
-  const img = new Image();
-  img.src = imageUrl;
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Failed to load image for AI enhancer'));
-  });
-
   if (signal?.aborted) throw new Error('CANCELLED');
 
-  // Cap source longest side to 768px so 4x output stays <= 3072px and finishes smoothly
-  const maxSrcDim = 768;
-  const origW = img.naturalWidth;
-  const origH = img.naturalHeight;
-  const preScale = Math.min(1, maxSrcDim / Math.max(origW, origH));
-  const srcW = Math.max(1, Math.round(origW * preScale));
-  const srcH = Math.max(1, Math.round(origH * preScale));
+  let base4x = cached4x && cached4x.imageUrl === imageUrl ? cached4x : null;
 
-  const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = srcW;
-  srcCanvas.height = srcH;
-  const srcCtx = srcCanvas.getContext('2d');
-  if (!srcCtx) throw new Error('Canvas 2D context unavailable');
-  srcCtx.drawImage(img, 0, 0, srcW, srcH);
-  const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
+  if (!base4x) {
+    const img = new Image();
+    img.src = imageUrl;
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () =>
+        reject(new Error('Failed to load image for AI enhancer'));
+    });
 
-  const { ort, session } = await getSession();
-  if (signal?.aborted) throw new Error('CANCELLED');
+    if (signal?.aborted) throw new Error('CANCELLED');
 
-  const modelScale = 4;
-  const out4xW = srcW * modelScale;
-  const out4xH = srcH * modelScale;
+    cancelAiWorker();
+
+    const maxSrcDim = 768;
+    const origW = img.naturalWidth;
+    const origH = img.naturalHeight;
+    const preScale = Math.min(1, maxSrcDim / Math.max(origW, origH));
+    const srcW = Math.max(1, Math.round(origW * preScale));
+    const srcH = Math.max(1, Math.round(origH * preScale));
+
+    const srcCanvas = document.createElement('canvas');
+    srcCanvas.width = srcW;
+    srcCanvas.height = srcH;
+    const srcCtx = srcCanvas.getContext('2d');
+    if (!srcCtx) throw new Error('Canvas 2D context unavailable');
+    srcCtx.drawImage(img, 0, 0, srcW, srcH);
+    const srcData = new Uint8ClampedArray(
+      srcCtx.getImageData(0, 0, srcW, srcH).data
+    );
+
+    const out4xW = srcW * 4;
+    const out4xH = srcH * 4;
+    const alphaCanvas = document.createElement('canvas');
+    alphaCanvas.width = out4xW;
+    alphaCanvas.height = out4xH;
+    const alphaCtx = alphaCanvas.getContext('2d');
+    if (!alphaCtx) throw new Error('Output canvas unavailable');
+
+    alphaCtx.imageSmoothingEnabled = true;
+    alphaCtx.imageSmoothingQuality = 'high';
+    alphaCtx.drawImage(srcCanvas, 0, 0, out4xW, out4xH);
+    const alpha4xData = new Uint8ClampedArray(
+      alphaCtx.getImageData(0, 0, out4xW, out4xH).data
+    );
+
+    const jobId = aiJobId++;
+    if (!aiWorker) {
+      aiWorker = new Worker('/ai-worker.js', { type: 'module' });
+    }
+
+    const workerResult = await new Promise<{
+      outRgba: Uint8ClampedArray<ArrayBuffer>;
+      out4xW: number;
+      out4xH: number;
+    }>((resolve, reject) => {
+      activeAiReject = reject;
+
+      const onAbort = () => {
+        cancelAiWorker();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      aiWorker!.onmessage = (
+        e: MessageEvent<{
+          id: number;
+          type: 'progress' | 'done' | 'error';
+          done?: number;
+          total?: number;
+          outRgba?: Uint8ClampedArray<ArrayBuffer>;
+          out4xW?: number;
+          out4xH?: number;
+          error?: string;
+        }>
+      ) => {
+        if (e.data.id !== jobId) return;
+        if (e.data.type === 'progress') {
+          onProgress?.(e.data.done ?? 0, e.data.total ?? 1);
+          return;
+        }
+        signal?.removeEventListener('abort', onAbort);
+        activeAiReject = null;
+        if (e.data.type === 'error') {
+          reject(new Error(e.data.error || 'AI worker error'));
+        } else if (e.data.type === 'done' && e.data.outRgba) {
+          resolve({
+            outRgba: e.data.outRgba,
+            out4xW: e.data.out4xW ?? out4xW,
+            out4xH: e.data.out4xH ?? out4xH,
+          });
+        }
+      };
+
+      aiWorker!.onerror = (err) => {
+        signal?.removeEventListener('abort', onAbort);
+        activeAiReject = null;
+        cancelAiWorker();
+        reject(new Error(err.message || 'AI worker failed'));
+      };
+
+      aiWorker!.postMessage(
+        { id: jobId, srcData, srcW, srcH, alpha4xData },
+        [srcData.buffer, alpha4xData.buffer]
+      );
+    });
+
+    if (signal?.aborted) throw new Error('CANCELLED');
+
+    base4x = {
+      imageUrl,
+      outRgba: workerResult.outRgba,
+      out4xW: workerResult.out4xW,
+      out4xH: workerResult.out4xH,
+      origW,
+      origH,
+    };
+    cached4x = base4x;
+  }
+
   const out4xCanvas = document.createElement('canvas');
-  out4xCanvas.width = out4xW;
-  out4xCanvas.height = out4xH;
+  out4xCanvas.width = base4x.out4xW;
+  out4xCanvas.height = base4x.out4xH;
   const out4xCtx = out4xCanvas.getContext('2d');
   if (!out4xCtx) throw new Error('Output canvas unavailable');
+  out4xCtx.putImageData(
+    new ImageData(
+      new Uint8ClampedArray(base4x.outRgba),
+      base4x.out4xW,
+      base4x.out4xH
+    ),
+    0,
+    0
+  );
 
-  // Preserve original alpha channel smoothly scaled to 4x
-  out4xCtx.imageSmoothingEnabled = true;
-  out4xCtx.imageSmoothingQuality = 'high';
-  out4xCtx.drawImage(srcCanvas, 0, 0, out4xW, out4xH);
-  const alpha4xData = out4xCtx.getImageData(0, 0, out4xW, out4xH).data;
-
-  const outRgba = new Uint8ClampedArray(out4xW * out4xH * 4);
-  for (let i = 3; i < outRgba.length; i += 4) {
-    outRgba[i] = alpha4xData[i];
-  }
-
-  const tileSize = 128;
-  const pad = 8;
-  const cols = Math.ceil(srcW / tileSize);
-  const rows = Math.ceil(srcH / tileSize);
-  const totalTiles = cols * rows;
-  let doneTiles = 0;
-
-  onProgress?.(0, totalTiles);
-
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      if (signal?.aborted) throw new Error('CANCELLED');
-
-      const x0 = c * tileSize;
-      const y0 = r * tileSize;
-      const x1 = Math.min(x0 + tileSize, srcW);
-      const y1 = Math.min(y0 + tileSize, srcH);
-
-      const px0 = Math.max(0, x0 - pad);
-      const py0 = Math.max(0, y0 - pad);
-      const px1 = Math.min(srcW, x1 + pad);
-      const py1 = Math.min(srcH, y1 + pad);
-
-      const pw = px1 - px0;
-      const ph = py1 - py0;
-      const plane = pw * ph;
-
-      const inputF32 = new Float32Array(3 * plane);
-      for (let ty = 0; ty < ph; ty++) {
-        const sy = py0 + ty;
-        for (let tx = 0; tx < pw; tx++) {
-          const sx = px0 + tx;
-          const sIdx = (sy * srcW + sx) * 4;
-          const tIdx = ty * pw + tx;
-          inputF32[tIdx] = srcData[sIdx] / 255.0;
-          inputF32[plane + tIdx] = srcData[sIdx + 1] / 255.0;
-          inputF32[2 * plane + tIdx] = srcData[sIdx + 2] / 255.0;
-        }
-      }
-
-      const tensor = new ort.Tensor('float32', inputF32, [1, 3, ph, pw]);
-      const feeds = { [session.inputNames[0]]: tensor };
-      const results = await session.run(feeds);
-      const outTensor = results[session.outputNames[0]];
-      const outF32 = outTensor.data as Float32Array;
-      tensor.dispose();
-
-      const outPw = pw * modelScale;
-      const outPh = ph * modelScale;
-      const outPlane = outPw * outPh;
-
-      const cropLeft = (x0 - px0) * modelScale;
-      const cropTop = (y0 - py0) * modelScale;
-      const validW = (x1 - x0) * modelScale;
-      const validH = (y1 - y0) * modelScale;
-
-      for (let ty = 0; ty < validH; ty++) {
-        const dy = y0 * modelScale + ty;
-        const sy = cropTop + ty;
-        for (let tx = 0; tx < validW; tx++) {
-          const dx = x0 * modelScale + tx;
-          const sx = cropLeft + tx;
-          const inIdx = sy * outPw + sx;
-          const outIdx = (dy * out4xW + dx) * 4;
-
-          outRgba[outIdx] = Math.min(255, Math.max(0, Math.round(outF32[inIdx] * 255)));
-          outRgba[outIdx + 1] = Math.min(255, Math.max(0, Math.round(outF32[outPlane + inIdx] * 255)));
-          outRgba[outIdx + 2] = Math.min(255, Math.max(0, Math.round(outF32[2 * outPlane + inIdx] * 255)));
-        }
-      }
-
-      outTensor.dispose();
-      doneTiles++;
-      onProgress?.(doneTiles, totalTiles);
-      // Yield to browser UI thread between tiles
-      await new Promise((res) => setTimeout(res, 0));
-    }
-  }
-
-  out4xCtx.putImageData(new ImageData(outRgba, out4xW, out4xH), 0, 0);
-
-  // Resize to requested targetScale (2x, 4x, or 8x capped at 3840px)
-  const finalMax = 3840;
-  const desiredW = Math.round(origW * targetScale);
-  const desiredH = Math.round(origH * targetScale);
+  const finalMax = 3072;
+  const desiredW = Math.round(base4x.origW * targetScale);
+  const desiredH = Math.round(base4x.origH * targetScale);
   const clampScale = Math.min(1, finalMax / Math.max(desiredW, desiredH));
   const finalW = Math.max(1, Math.round(desiredW * clampScale));
   const finalH = Math.max(1, Math.round(desiredH * clampScale));
@@ -193,6 +204,29 @@ export async function aiEnhanceImage(
     finalCtx.filter = `contrast(${100 + Math.round(deblurStrength * 14)}%) saturate(${100 + Math.round(deblurStrength * 8)}%)`;
   }
   finalCtx.drawImage(out4xCanvas, 0, 0, finalW, finalH);
+
+  // Targeted Ink/Outline Crisp Pass
+  if (deblurStrength > 0.05) {
+    const imgData = finalCtx.getImageData(0, 0, finalW, finalH);
+    const px = imgData.data;
+    const inkFactor = deblurStrength * 0.65;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] < 128) continue;
+      const r = px[i];
+      const g = px[i + 1];
+      const b = px[i + 2];
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      if (luma < 68 && maxC - minC < 38) {
+        const pull = (1 - luma / 68) * inkFactor;
+        px[i] = Math.round(r * (1 - pull));
+        px[i + 1] = Math.round(g * (1 - pull));
+        px[i + 2] = Math.round(b * (1 - pull));
+      }
+    }
+    finalCtx.putImageData(imgData, 0, 0);
+  }
 
   const blob = await new Promise<Blob>((resolve, reject) => {
     finalCanvas.toBlob(

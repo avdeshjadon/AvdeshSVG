@@ -15,6 +15,8 @@ interface PreviewCanvasProps {
   onChangeEnhanceUpscale: (val: 1 | 2 | 4) => void;
   onChangeEnhanceDeblur: (val: number) => void;
   onGenerateForEnhanced: () => void;
+  onDownloadEnhanced: () => void;
+  hasEnhanced: boolean;
   imageSize: { width: number; height: number } | null;
   svg: string | null;
   mode: ViewportMode;
@@ -44,6 +46,8 @@ export default function PreviewCanvas({
   onChangeEnhanceUpscale,
   onChangeEnhanceDeblur,
   onGenerateForEnhanced,
+  onDownloadEnhanced,
+  hasEnhanced,
   imageSize,
   svg,
   mode,
@@ -70,13 +74,15 @@ export default function PreviewCanvas({
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isDraggingStage, setIsDraggingStage] = useState(false);
-  const [isDraggingDivider, setIsDraggingDivider] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
   const [streamProgress, setStreamProgress] = useState<{
     shown: number;
     total: number;
   } | null>(null);
 
+  const isDraggingStageRef = useRef(false);
+  const isDraggingDividerRef = useRef(false);
+  const splitRef = useRef(50);
   const dragStart = useRef({ x: 0, y: 0, ox: 0, oy: 0 });
 
   const stageW = imageSize?.width ?? 600;
@@ -207,7 +213,8 @@ export default function PreviewCanvas({
   };
 
   const handleStagePointerDown = (e: React.PointerEvent) => {
-    if (!originalUrl || isDraggingDivider) return;
+    if (!originalUrl || isDraggingDividerRef.current) return;
+    isDraggingStageRef.current = true;
     setIsDraggingStage(true);
     dragStart.current = {
       x: e.clientX,
@@ -219,15 +226,20 @@ export default function PreviewCanvas({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent) => {
-    if (isDraggingDivider && viewportRef.current) {
+    if (isDraggingDividerRef.current && viewportRef.current) {
       const rect = viewportRef.current.getBoundingClientRect();
       const stageLeft = rect.left + offset.x;
       const stageWidth = stageW * scale;
-      const pct = ((e.clientX - stageLeft) / stageWidth) * 100;
-      setSplit(Math.max(0, Math.min(100, pct)));
+      const pct = Math.max(
+        0,
+        Math.min(100, ((e.clientX - stageLeft) / stageWidth) * 100)
+      );
+      splitRef.current = pct;
+      // Update CSS custom property directly to avoid React re-renders during drag
+      viewportRef.current.style.setProperty('--split', `${pct}%`);
       return;
     }
-    if (!isDraggingStage) return;
+    if (!isDraggingStageRef.current) return;
     setOffset({
       x: dragStart.current.ox + (e.clientX - dragStart.current.x),
       y: dragStart.current.oy + (e.clientY - dragStart.current.y),
@@ -235,8 +247,12 @@ export default function PreviewCanvas({
   };
 
   const handleStagePointerUp = () => {
+    if (isDraggingDividerRef.current) {
+      isDraggingDividerRef.current = false;
+      setSplit(splitRef.current);
+    }
+    isDraggingStageRef.current = false;
     setIsDraggingStage(false);
-    setIsDraggingDivider(false);
   };
 
   const handleDrop = (e: React.DragEvent) => {
@@ -282,6 +298,7 @@ export default function PreviewCanvas({
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
         onPointerUp={handleStagePointerUp}
+        onPointerCancel={handleStagePointerUp}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragOver(true);
@@ -345,11 +362,20 @@ export default function PreviewCanvas({
             <div className="bg-action-wrap">
               <button
                 type="button"
+                disabled={isEnhancing || !hasEnhanced}
+                onClick={onDownloadEnhanced}
+                className="bg-action-pill"
+                style={{ cursor: isEnhancing || !hasEnhanced ? 'not-allowed' : 'pointer', background: 'var(--mint)' }}
+              >
+                Download
+              </button>
+              <button
+                type="button"
                 disabled={isEnhancing || isConverting}
                 onClick={onGenerateForEnhanced}
                 className="bg-action-pill action"
               >
-                {isEnhancing ? 'Enhancing…' : 'Generate SVG for This'}
+                {isEnhancing ? 'Enhancing…' : 'Use this as SVG'}
               </button>
             </div>
           ) : originalUrl && hasTransparency !== null ? (
@@ -472,18 +498,19 @@ export default function PreviewCanvas({
                 fitMode === 'pixel' && !highlightPixels ? 'crisp' : ''
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
             />
-            <div className="compare-divider">
-              <div
-                className="divider-handle"
-                title="Drag to compare Original vs SVG"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  setIsDraggingDivider(true);
-                  viewportRef.current?.setPointerCapture(e.pointerId);
-                }}
-              >
-                ‹›
-              </div>
+            <div
+              className="compare-divider"
+              title="Drag to compare"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                isDraggingStageRef.current = false;
+                isDraggingDividerRef.current = true;
+                setIsDraggingStage(false);
+                viewportRef.current?.setPointerCapture(e.pointerId);
+              }}
+            >
+              <div className="divider-handle">‹›</div>
             </div>
           </div>
         )}
