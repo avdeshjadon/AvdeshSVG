@@ -154,8 +154,88 @@ fn clean_alpha_fringe(pixels: &mut [u8]) {
     }
 }
 
+/// Snap anti-aliased transition pixels along high-contrast edges (horizontal,
+/// vertical, and both diagonals, 2 passes) to the nearest flanking solid color.
+/// Eliminates 2-3px wide edge slivers while keeping straight lines straight.
+fn de_antialias(pixels: &mut [u8], width: usize, height: usize) {
+    if width < 3 || height < 3 {
+        return;
+    }
+    let stride = width * 4;
+    let min_contrast2: i32 = 30 * 30 * 3;
+    let max_perp2: f32 = 18.0 * 18.0 * 3.0;
+
+    let try_pair = |p: &[u8], a: &[u8], b: &[u8]| -> Option<(i32, bool)> {
+        if a[3] < 128 || b[3] < 128 {
+            return None;
+        }
+        let dr = b[0] as i32 - a[0] as i32;
+        let dg = b[1] as i32 - a[1] as i32;
+        let db = b[2] as i32 - a[2] as i32;
+        let len2 = dr * dr + dg * dg + db * db;
+        if len2 <= min_contrast2 {
+            return None;
+        }
+        let pr = p[0] as i32 - a[0] as i32;
+        let pg = p[1] as i32 - a[1] as i32;
+        let pb = p[2] as i32 - a[2] as i32;
+        let dot = pr * dr + pg * dg + pb * db;
+        let t = dot as f32 / len2 as f32;
+        if t <= 0.08 || t >= 0.92 {
+            return None;
+        }
+        let qr = pr as f32 - t * dr as f32;
+        let qg = pg as f32 - t * dg as f32;
+        let qb = pb as f32 - t * db as f32;
+        if qr * qr + qg * qg + qb * qb > max_perp2 {
+            return None;
+        }
+        Some((len2, t >= 0.5))
+    };
+
+    for _pass in 0..2 {
+        let orig = pixels.to_vec();
+        for y in 1..height - 1 {
+            for x in 1..width - 1 {
+                let idx = y * stride + x * 4;
+                let p = &orig[idx..idx + 4];
+                if p[3] < 128 {
+                    continue;
+                }
+
+                let pairs = [
+                    (idx - 4, idx + 4),                     // horizontal
+                    (idx - stride, idx + stride),           // vertical
+                    (idx - stride - 4, idx + stride + 4),   // diag \
+                    (idx - stride + 4, idx + stride - 4),   // diag /
+                ];
+
+                let mut best: Option<(i32, usize)> = None;
+                for (a_idx, b_idx) in pairs {
+                    if let Some((contrast, pick_b)) =
+                        try_pair(p, &orig[a_idx..a_idx + 4], &orig[b_idx..b_idx + 4])
+                    {
+                        if best.map_or(true, |(b_c, _)| contrast > b_c) {
+                            best = Some((contrast, if pick_b { b_idx } else { a_idx }));
+                        }
+                    }
+                }
+
+                if let Some((_, src)) = best {
+                    pixels[idx] = orig[src];
+                    pixels[idx + 1] = orig[src + 1];
+                    pixels[idx + 2] = orig[src + 2];
+                }
+            }
+        }
+    }
+}
+
 fn to_svg(config: Config, mut img: ColorImage) -> Result<String, JsValue> {
     clean_alpha_fringe(&mut img.pixels);
+    if config.mode != vtracer::FitMode::Pixel {
+        de_antialias(&mut img.pixels, img.width, img.height);
+    }
     config.build().map_err(err)?.to_svg(&img).map_err(err)
 }
 

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ControlPanel from '@/components/ControlPanel';
+import PalettePanel from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
 import {
   DEFAULT_OPTIONS,
@@ -277,6 +278,15 @@ export default function Home() {
       </header>
 
       <main className="layout">
+        <PalettePanel
+          options={options}
+          onChange={handleOptionsChange}
+          svg={svg}
+          extractedColors={svgInfo.colors}
+          onReplaceColor={handleReplaceColor}
+          onCopySvg={handleCopy}
+        />
+
         <PreviewCanvas
           originalUrl={originalUrl}
           imageSize={imageSize}
@@ -297,10 +307,6 @@ export default function Home() {
           onConvertNow={() => imageBytes && convert(imageBytes, options)}
           isConverting={isConverting}
           hasImage={Boolean(imageBytes)}
-          svg={svg}
-          extractedColors={svgInfo.colors}
-          onReplaceColor={handleReplaceColor}
-          onCopySvg={handleCopy}
         />
       </main>
 

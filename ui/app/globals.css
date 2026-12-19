@@ -69,10 +69,10 @@ button, input, select { font: inherit; color: inherit; }
 .segmented button + button { border-left: 2px solid var(--ink); }
 .segmented button.active { background: var(--yellow); }
 
-/* 2-column VTracer layout: Main Canvas Left + Controls Right */
+/* 3-column VTracer layout: Palette Left + Main Canvas Center + Controls Right */
 .layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 332px;
+  grid-template-columns: 286px minmax(0, 1fr) 322px;
   height: calc(100vh - var(--top-h));
 }
 
@@ -358,7 +358,10 @@ button, input, select { font: inherit; color: inherit; }
   -ms-overflow-style: none;
 }
 .panel::-webkit-scrollbar { display: none; }
+.left-panel { border-right: 2px solid var(--ink); min-height: 0; }
 .right-panel { border-left: 2px solid var(--ink); min-height: 0; }
+.badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #ede9fe; color: #4c1d95; font-weight: 700; font-size: 11px; border: 1px solid #c4b5fd; }
+.empty-note { color: var(--muted); font-size: 12px; line-height: 1.5; margin: 4px 0; }
 
 .accordion {
   border-bottom: 1.5px solid var(--line);
@@ -423,7 +426,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
 .toast { position: fixed; right: 18px; bottom: 18px; z-index: 50; max-width: 360px; padding: 10px 14px; border: 2px solid var(--ink); border-radius: 12px; background: #fff; box-shadow: var(--shadow); font-size: 12px; font-weight: 650; }
 .toast.error { background: #fee4e2; color: var(--danger); }
 
-@media (max-width: 860px) {
-  .layout { grid-template-columns: minmax(0, 1fr) 280px; }
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 230px minmax(0, 1fr) 260px; }
   .brand-sub { display: none; }
 }
