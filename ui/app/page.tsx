@@ -64,8 +64,10 @@ export default function Home() {
   } | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewportMode>('compare');
+  const [showEditor, setShowEditor] = useState<boolean>(false);
   const [canvasBg, setCanvasBg] = useState<CanvasBg>('checker');
   const [hasTransparency, setHasTransparency] = useState<boolean | null>(null);
+  const [highlightPixels, setHighlightPixels] = useState<boolean>(false);
   const [options, setOptions] = useState<VTracerOptions>(DEFAULT_OPTIONS);
   const [activePreset, setActivePreset] = useState<VisualPresetId | null>(null);
   const [autoConvert, setAutoConvert] = useState<boolean>(true);
@@ -286,6 +288,7 @@ export default function Home() {
       return null;
     });
     setFileName('vector');
+    setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
     setBgRemoved(false);
@@ -315,12 +318,20 @@ export default function Home() {
         }}
       />
 
-      {!originalUrl ? (
-        <LandingPage onFileSelect={handleFile} />
+      {!originalUrl && !showEditor ? (
+        <LandingPage
+          onFileSelect={handleFile}
+          onOpenEditor={() => setShowEditor(true)}
+        />
       ) : (
         <>
           <header className="topbar">
-        <div className="brand">
+        <button
+          type="button"
+          onClick={handleResetAll}
+          className="brand brand-btn"
+          title="Back to Home"
+        >
           <div className="brand-mark">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
@@ -329,11 +340,8 @@ export default function Home() {
               style={{ width: '100%', height: '100%', objectFit: 'contain' }}
             />
           </div>
-          <div>
-            <div className="brand-name">cloudSVG</div>
-            <div className="brand-sub">Local WASM Vectorizer</div>
-          </div>
-        </div>
+          <div className="brand-name">cloudSVG</div>
+        </button>
 
         <div className="top-actions">
           <div className="segmented">
@@ -412,6 +420,9 @@ export default function Home() {
           imageSize={imageSize}
           svg={svg}
           mode={viewMode}
+          fitMode={options.mode ?? 'spline'}
+          highlightPixels={highlightPixels}
+          onToggleHighlightPixels={() => setHighlightPixels((prev) => !prev)}
           canvasBg={canvasBg}
           isConverting={isConverting}
           onFileSelect={handleFile}

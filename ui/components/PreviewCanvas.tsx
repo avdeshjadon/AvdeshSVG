@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { FitMode } from '@/lib/cloudsvg';
 
 export type ViewportMode = 'compare' | 'vector' | 'outlines';
 
@@ -9,6 +10,9 @@ interface PreviewCanvasProps {
   imageSize: { width: number; height: number } | null;
   svg: string | null;
   mode: ViewportMode;
+  fitMode: FitMode;
+  highlightPixels: boolean;
+  onToggleHighlightPixels: () => void;
   canvasBg: 'checker' | 'light' | 'dark';
   isConverting: boolean;
   onFileSelect: (file: File) => void;
@@ -25,6 +29,9 @@ export default function PreviewCanvas({
   imageSize,
   svg,
   mode,
+  fitMode,
+  highlightPixels,
+  onToggleHighlightPixels,
   canvasBg,
   isConverting,
   onFileSelect,
@@ -279,6 +286,16 @@ export default function PreviewCanvas({
             className="bg-action-wrap"
             onPointerDown={(e) => e.stopPropagation()}
           >
+            {fitMode === 'pixel' && svg && (
+              <button
+                type="button"
+                onClick={onToggleHighlightPixels}
+                className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
+                style={{ cursor: 'pointer' }}
+              >
+                {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
+              </button>
+            )}
             {bgRemoved ? (
               <div className="bg-action-pill removed">
                 <span>BG Removed</span>
@@ -352,7 +369,12 @@ export default function PreviewCanvas({
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="source-img" src={originalUrl} alt="Original" />
-            <div ref={svgLayerRef} className="svg-layer" />
+            <div
+              ref={svgLayerRef}
+              className={`svg-layer ${
+                fitMode === 'pixel' && !highlightPixels ? 'crisp' : ''
+              } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
+            />
             <div className="compare-divider">
               <div
                 className="divider-handle"

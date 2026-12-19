@@ -63,13 +63,8 @@
     height: 250px;
   }
 
-  .landing-features {
-    grid-template-columns: 1fr;
-  }
-
   .landing-main {
-    gap: 36px;
-    padding: 16px 16px 36px;
+    padding: 16px 16px 32px;
   }
 }
 
