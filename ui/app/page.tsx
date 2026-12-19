@@ -12,6 +12,7 @@ import {
   VTracerOptions,
   VisualPresetId,
   cancelActiveTrace,
+  enhanceImage,
   vectorizeBytes,
 } from '@/lib/cloudsvg';
 
@@ -58,6 +59,10 @@ export default function Home() {
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
   const [bgRemoved, setBgRemoved] = useState<boolean>(false);
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
+  const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
+  const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
+  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4 | 8>(2);
+  const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.4);
   const [imageSize, setImageSize] = useState<{
     width: number;
     height: number;
@@ -179,6 +184,41 @@ export default function Home() {
     }, 50);
     return () => clearTimeout(timer);
   }, [imageBytes, options, autoConvert, convert]);
+
+  // Independent raster Before/After preview for Enhancer tab
+  useEffect(() => {
+    if (!imageBytes || (enhanceUpscale <= 1 && enhanceDeblur <= 0.01)) {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setIsEnhancing(true);
+      try {
+        const url = await enhanceImage(imageBytes, enhanceUpscale, enhanceDeblur);
+        if (cancelled) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        setEnhancedUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return url;
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg !== 'CANCELLED' && !cancelled) {
+          showToast(msg, true);
+        }
+      } finally {
+        if (!cancelled) setIsEnhancing(false);
+      }
+    }, 80);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [imageBytes, enhanceUpscale, enhanceDeblur, showToast]);
 
   const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
 
@@ -304,6 +344,25 @@ export default function Home() {
     showToast('Everything reset');
   };
 
+  const handleGenerateForEnhanced = () => {
+    if (!imageBytes) return;
+    const nextOpts: VTracerOptions = {
+      ...options,
+      upscale: enhanceUpscale,
+      deblur: enhanceDeblur,
+    };
+    setOptions(nextOpts);
+    setViewMode('compare');
+    if (!autoConvert) {
+      convert(imageBytes, nextOpts);
+    }
+  };
+
+  const enhanceActive =
+    enhanceUpscale > 1 || enhanceDeblur > 0.01;
+  const activeEnhancedUrl = enhanceActive ? enhancedUrl : null;
+  const activeIsEnhancing = enhanceActive ? isEnhancing : false;
+
   return (
     <>
       <input
@@ -350,6 +409,7 @@ export default function Home() {
                 { id: 'compare', label: 'Compare' },
                 { id: 'vector', label: 'Vector' },
                 { id: 'outlines', label: 'Outlines' },
+                { id: 'enhance', label: 'Enhancer' },
               ] as { id: ViewportMode; label: string }[]
             ).map((m) => (
               <button
@@ -417,6 +477,13 @@ export default function Home() {
 
         <PreviewCanvas
           originalUrl={originalUrl}
+          enhancedUrl={activeEnhancedUrl}
+          isEnhancing={activeIsEnhancing}
+          enhanceUpscale={enhanceUpscale}
+          enhanceDeblur={enhanceDeblur}
+          onChangeEnhanceUpscale={setEnhanceUpscale}
+          onChangeEnhanceDeblur={setEnhanceDeblur}
+          onGenerateForEnhanced={handleGenerateForEnhanced}
           imageSize={imageSize}
           svg={svg}
           mode={viewMode}

@@ -47,6 +47,10 @@ struct Options {
     preset: Option<String>,
     /// Pixel mode: fill sub-pixel hairline gaps with a 0.6px matching stroke (default true).
     seam_fix: Option<bool>,
+    /// Pre-trace raster upscale factor: 1 (off), 2, 4, or 8.
+    upscale: Option<u8>,
+    /// Pre-trace deblur / unsharp mask strength (0.0..=1.0).
+    deblur: Option<f32>,
 }
 
 fn err(msg: impl std::fmt::Display) -> JsValue {
@@ -64,13 +68,15 @@ fn parse_hex(token: &str) -> Result<Color, JsValue> {
     Ok(Color::new(b(0..2)?, b(2..4)?, b(4..6)?))
 }
 
-fn config_from(options: JsValue) -> Result<(Config, bool), JsValue> {
+fn config_from(options: JsValue) -> Result<(Config, bool, u8, f32), JsValue> {
     let opts: Options = if options.is_undefined() || options.is_null() {
         Options::default()
     } else {
         serde_wasm_bindgen::from_value(options).map_err(err)?
     };
     let seam_fix = opts.seam_fix.unwrap_or(true);
+    let upscale = opts.upscale.unwrap_or(1).clamp(1, 8);
+    let deblur = opts.deblur.unwrap_or(0.0).clamp(0.0, 1.0);
 
     let mut config = match opts.preset.as_deref() {
         Some("bw") => Config::from_preset(cloudsvg::Preset::Bw),
@@ -141,7 +147,7 @@ fn config_from(options: JsValue) -> Result<(Config, bool), JsValue> {
     if let Some(v) = opts.watershed_detail {
         config.watershed_detail = v;
     }
-    Ok((config, seam_fix))
+    Ok((config, seam_fix, upscale, deblur))
 }
 
 fn clean_alpha_fringe(pixels: &mut [u8]) {
@@ -260,8 +266,92 @@ fn add_seam_stroke(svg: &str) -> String {
     out
 }
 
-fn to_svg(config: Config, mut img: ColorImage, seam_fix: bool) -> Result<String, JsValue> {
+/// Apply a fast 3x3 unsharp mask to RGB channels to reduce blur before tracing.
+fn unsharp_deblur(pixels: &mut [u8], width: usize, height: usize, strength: f32) {
+    if strength <= 0.01 || width < 3 || height < 3 {
+        return;
+    }
+    let orig = pixels.to_vec();
+    let stride = width * 4;
+    let amount = strength * 1.8;
+
+    for y in 1..height - 1 {
+        for x in 1..width - 1 {
+            let idx = y * stride + x * 4;
+            if orig[idx + 3] < 128 {
+                continue;
+            }
+            for c in 0..3 {
+                // 3x3 Gaussian-like kernel: center 4, cardinal 2, corner 1 (sum 16)
+                let blur = (orig[idx - stride - 4 + c] as i32
+                    + 2 * orig[idx - stride + c] as i32
+                    + orig[idx - stride + 4 + c] as i32
+                    + 2 * orig[idx - 4 + c] as i32
+                    + 4 * orig[idx + c] as i32
+                    + 2 * orig[idx + 4 + c] as i32
+                    + orig[idx + stride - 4 + c] as i32
+                    + 2 * orig[idx + stride + c] as i32
+                    + orig[idx + stride + 4 + c] as i32) as f32
+                    / 16.0;
+                let center = orig[idx + c] as f32;
+                let sharp = center + amount * (center - blur);
+                pixels[idx + c] = sharp.round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Upscale RGBA image safely (capped at 3072px longest side to protect browser RAM).
+fn enhance_rgba(
+    mut pixels: Vec<u8>,
+    width: usize,
+    height: usize,
+    upscale: u8,
+    deblur: f32,
+) -> (Vec<u8>, usize, usize) {
+    if deblur > 0.01 {
+        unsharp_deblur(&mut pixels, width, height, deblur);
+    }
+    if upscale <= 1 {
+        return (pixels, width, height);
+    }
+
+    let max_dim = 3072.0_f32;
+    let longest = width.max(height) as f32;
+    let effective_scale = (upscale as f32).min(max_dim / longest).max(1.0);
+    let new_w = ((width as f32) * effective_scale).round().max(1.0) as u32;
+    let new_h = ((height as f32) * effective_scale).round().max(1.0) as u32;
+
+    if let Some(buf) = image::RgbaImage::from_raw(width as u32, height as u32, pixels.clone()) {
+        let resized = image::imageops::resize(
+            &buf,
+            new_w,
+            new_h,
+            image::imageops::FilterType::CatmullRom,
+        );
+        let mut out = resized.into_raw();
+        if deblur > 0.01 {
+            unsharp_deblur(&mut out, new_w as usize, new_h as usize, deblur * 0.65);
+        }
+        return (out, new_w as usize, new_h as usize);
+    }
+    (pixels, width, height)
+}
+
+fn to_svg(
+    config: Config,
+    mut img: ColorImage,
+    seam_fix: bool,
+    upscale: u8,
+    deblur: f32,
+) -> Result<String, JsValue> {
     clean_alpha_fringe(&mut img.pixels);
+    let (pixels, w, h) = enhance_rgba(img.pixels, img.width, img.height, upscale, deblur);
+    img = ColorImage {
+        pixels,
+        width: w,
+        height: h,
+    };
     if config.mode != cloudsvg::FitMode::Pixel {
         de_antialias(&mut img.pixels, img.width, img.height);
     }
@@ -274,10 +364,34 @@ fn to_svg(config: Config, mut img: ColorImage, seam_fix: bool) -> Result<String,
     }
 }
 
+/// Returns an enhanced PNG (for Before/After raster preview in the UI).
+#[wasm_bindgen]
+pub fn enhance_image_png(
+    data: &[u8],
+    upscale: u8,
+    deblur: f32,
+) -> Result<Vec<u8>, JsValue> {
+    let img = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .map_err(err)?
+        .decode()
+        .map_err(|e| err(format!("failed to decode image: {e}")))?
+        .to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let (pixels, nw, nh) = enhance_rgba(img.into_raw(), w, h, upscale.clamp(1, 8), deblur.clamp(0.0, 1.0));
+    let out_img = image::RgbaImage::from_raw(nw as u32, nh as u32, pixels)
+        .ok_or_else(|| err("failed to build enhanced image"))?;
+    let mut out_bytes = Vec::new();
+    out_img
+        .write_to(&mut Cursor::new(&mut out_bytes), image::ImageFormat::Png)
+        .map_err(err)?;
+    Ok(out_bytes)
+}
+
 /// Vectorize encoded image bytes (PNG/JPEG/GIF/BMP). Returns the SVG string.
 #[wasm_bindgen]
 pub fn vectorize_bytes(data: &[u8], options: JsValue) -> Result<String, JsValue> {
-    let (config, seam_fix) = config_from(options)?;
+    let (config, seam_fix, upscale, deblur) = config_from(options)?;
     let img = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(err)?
@@ -293,6 +407,8 @@ pub fn vectorize_bytes(data: &[u8], options: JsValue) -> Result<String, JsValue>
             height,
         },
         seam_fix,
+        upscale,
+        deblur,
     )
 }
 
@@ -311,7 +427,7 @@ pub fn vectorize_rgba(
             width * height * 4
         )));
     }
-    let (config, seam_fix) = config_from(options)?;
+    let (config, seam_fix, upscale, deblur) = config_from(options)?;
     to_svg(
         config,
         ColorImage {
@@ -320,5 +436,7 @@ pub fn vectorize_rgba(
             height,
         },
         seam_fix,
+        upscale,
+        deblur,
     )
 }

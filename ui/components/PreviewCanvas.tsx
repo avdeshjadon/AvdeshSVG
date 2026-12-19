@@ -3,10 +3,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FitMode } from '@/lib/cloudsvg';
 
-export type ViewportMode = 'compare' | 'vector' | 'outlines';
+export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
 
 interface PreviewCanvasProps {
   originalUrl: string | null;
+  enhancedUrl: string | null;
+  isEnhancing: boolean;
+  enhanceUpscale: 1 | 2 | 4 | 8;
+  enhanceDeblur: number;
+  onChangeEnhanceUpscale: (val: 1 | 2 | 4 | 8) => void;
+  onChangeEnhanceDeblur: (val: number) => void;
+  onGenerateForEnhanced: () => void;
   imageSize: { width: number; height: number } | null;
   svg: string | null;
   mode: ViewportMode;
@@ -28,6 +35,13 @@ interface PreviewCanvasProps {
 
 export default function PreviewCanvas({
   originalUrl,
+  enhancedUrl,
+  isEnhancing,
+  enhanceUpscale,
+  enhanceDeblur,
+  onChangeEnhanceUpscale,
+  onChangeEnhanceDeblur,
+  onGenerateForEnhanced,
   imageSize,
   svg,
   mode,
@@ -233,7 +247,9 @@ export default function PreviewCanvas({
       ? 'Compare'
       : mode === 'vector'
         ? 'Vector'
-        : 'Outlines';
+        : mode === 'enhance'
+          ? 'Before / After'
+          : 'Outlines';
 
   const activeStreamProgress = svg ? streamProgress : null;
 
@@ -271,12 +287,50 @@ export default function PreviewCanvas({
       >
         <div className="mode-badge">
           {modeLabel}
-          {stats && !isConverting && !activeStreamProgress
-            ? ` • ${stats.paths} paths • ${stats.kb} KB`
-            : ''}
+          {mode === 'enhance'
+            ? isEnhancing
+              ? ' • Enhancing…'
+              : ` • ${enhanceUpscale === 1 ? '1x' : `${enhanceUpscale}x`}`
+            : stats && !isConverting && !activeStreamProgress
+              ? ` • ${stats.paths} paths • ${stats.kb} KB`
+              : ''}
         </div>
 
-        {(isConverting || activeStreamProgress) ? (
+        {/* Center Upscale & Deblur Pill in Enhancer Mode */}
+        {mode === 'enhance' && originalUrl && (
+          <div
+            className="enhancer-center-pill"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <div className="segmented mini-pill">
+              {([1, 2, 4, 8] as const).map((scaleVal) => (
+                <button
+                  key={scaleVal}
+                  type="button"
+                  className={enhanceUpscale === scaleVal ? 'active' : ''}
+                  onClick={() => onChangeEnhanceUpscale(scaleVal)}
+                >
+                  {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
+                </button>
+              ))}
+            </div>
+            <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
+              <span>Deblur</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={5}
+                value={Math.round(enhanceDeblur * 100)}
+                onChange={(e) =>
+                  onChangeEnhanceDeblur(Number(e.target.value) / 100)
+                }
+              />
+            </label>
+          </div>
+        )}
+
+        {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
           <div className="analyzing-pill">
             <span className="analyzing-spinner" />
             <span>
@@ -284,6 +338,20 @@ export default function PreviewCanvas({
                 ? 'Analyzing & tracing…'
                 : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
             </span>
+          </div>
+        ) : mode === 'enhance' && originalUrl ? (
+          <div
+            className="bg-action-wrap"
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={isEnhancing || isConverting}
+              onClick={onGenerateForEnhanced}
+              className="bg-action-pill action"
+            >
+              {isEnhancing ? 'Enhancing…' : 'Generate SVG for This'}
+            </button>
           </div>
         ) : originalUrl && hasTransparency !== null ? (
           <div
@@ -393,6 +461,14 @@ export default function PreviewCanvas({
           >
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img className="source-img" src={originalUrl} alt="Original" />
+            {mode === 'enhance' && (
+              /* eslint-disable-next-line @next/next/no-img-element */
+              <img
+                className="enhanced-img source-img"
+                src={enhancedUrl ?? originalUrl}
+                alt="Enhanced"
+              />
+            )}
             <div
               ref={svgLayerRef}
               className={`svg-layer ${

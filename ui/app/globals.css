@@ -154,6 +154,9 @@ button:not(:disabled):active {
 
 .viewport[data-mode="compare"] .svg-layer { clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="compare"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+.viewport[data-mode="enhance"] .svg-layer { display: none; }
+.viewport[data-mode="enhance"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
+.viewport[data-mode="enhance"] .enhanced-img { display: block; clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="vector"] .source-img { display: none; }
 .viewport[data-mode="outlines"] .source-img { display: block; opacity: 0.92; clip-path: none; }
 .viewport[data-mode="vector"] .svg-layer, .viewport[data-mode="outlines"] .svg-layer { clip-path: none; }
@@ -197,7 +200,8 @@ button:not(:disabled):active {
   font-weight: 900;
   user-select: none;
 }
-.viewport[data-mode="compare"] .compare-divider { display: block; }
+.viewport[data-mode="compare"] .compare-divider,
+.viewport[data-mode="enhance"] .compare-divider { display: block; }
 
 /* Floating bottom-right viewport tools (like VTracer web app) */
 .floating-tools {
@@ -615,6 +619,38 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   width: 100%;
   height: 100%;
   cursor: pointer;
+}
+
+.enhancer-center-pill {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 7;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px 4px 4px;
+  border: 2px solid var(--ink);
+  border-radius: 999px;
+  background: var(--panel);
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.enhancer-center-pill .segmented.mini-pill {
+  border: 0;
+  box-shadow: none;
+}
+.enhancer-deblur-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 8px;
+  border-left: 1.5px solid var(--line);
+  font-size: 11px;
+  font-weight: 800;
+}
+.enhancer-deblur-wrap input[type="range"] {
+  width: 68px;
 }
 
 .code-box {

@@ -1,4 +1,4 @@
-import init, { vectorize_bytes } from '/wasm/cloudsvg_wasm.js';
+import init, { enhance_image_png, vectorize_bytes } from '/wasm/cloudsvg_wasm.js';
 
 let ready = null;
 
@@ -10,11 +10,17 @@ async function ensureInit() {
 }
 
 self.onmessage = async (e) => {
-  const { id, data, options } = e.data;
+  const { id, type, data, options, upscale, deblur } = e.data;
   try {
     await ensureInit();
-    const svg = vectorize_bytes(data, options);
-    self.postMessage({ id, svg });
+    if (type === 'enhance') {
+      const pngBytes = enhance_image_png(data, upscale, deblur);
+      const copy = new Uint8Array(pngBytes);
+      self.postMessage({ id, pngBytes: copy }, [copy.buffer]);
+    } else {
+      const svg = vectorize_bytes(data, options);
+      self.postMessage({ id, svg });
+    }
   } catch (err) {
     self.postMessage({
       id,

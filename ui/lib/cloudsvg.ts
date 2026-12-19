@@ -36,6 +36,8 @@ export interface VTracerOptions {
   adaptiveT?: number;
   watershedDetail?: number;
   seamFix?: boolean;
+  upscale?: 1 | 2 | 4 | 8;
+  deblur?: number;
 }
 
 export const DEFAULT_OPTIONS: Required<
@@ -68,6 +70,8 @@ export const DEFAULT_OPTIONS: Required<
   adaptiveT: 15,
   watershedDetail: 128,
   seamFix: true,
+  upscale: 1,
+  deblur: 0,
 };
 
 export interface VisualPreset {
@@ -260,6 +264,68 @@ export async function vectorizeBytes(
 
     // Pass a copy of the buffer so the main thread keeps its Uint8Array intact.
     const copy = new Uint8Array(data);
-    worker.postMessage({ id: jobId, data: copy, options: payload }, [copy.buffer]);
+    worker.postMessage({ id: jobId, type: 'vectorize', data: copy, options: payload }, [copy.buffer]);
+  });
+}
+
+let enhanceWorker: Worker | null = null;
+let enhanceJobId = 1;
+let inFlightEnhanceId: number | null = null;
+let inFlightEnhanceReject: ((err: Error) => void) | null = null;
+
+export async function enhanceImage(
+  data: Uint8Array,
+  upscale: number,
+  deblur: number
+): Promise<string> {
+  if (inFlightEnhanceId !== null && enhanceWorker) {
+    enhanceWorker.terminate();
+    enhanceWorker = null;
+    inFlightEnhanceId = null;
+    if (inFlightEnhanceReject) {
+      inFlightEnhanceReject(new Error('CANCELLED'));
+      inFlightEnhanceReject = null;
+    }
+  }
+
+  if (!enhanceWorker) {
+    enhanceWorker = new Worker('/wasm-worker.js', { type: 'module' });
+  }
+
+  const jobId = enhanceJobId++;
+  return new Promise<string>((resolve, reject) => {
+    inFlightEnhanceId = jobId;
+    inFlightEnhanceReject = reject;
+
+    enhanceWorker!.onmessage = (
+      e: MessageEvent<{ id: number; pngBytes?: Uint8Array; error?: string }>
+    ) => {
+      if (e.data.id !== jobId) return;
+      inFlightEnhanceId = null;
+      inFlightEnhanceReject = null;
+      if (e.data.error) {
+        reject(new Error(e.data.error));
+      } else if (e.data.pngBytes) {
+        const blob = new Blob([new Uint8Array(e.data.pngBytes)], {
+          type: 'image/png',
+        });
+        resolve(URL.createObjectURL(blob));
+      }
+    };
+
+    enhanceWorker!.onerror = (err) => {
+      if (inFlightEnhanceId !== jobId) return;
+      inFlightEnhanceId = null;
+      inFlightEnhanceReject = null;
+      enhanceWorker?.terminate();
+      enhanceWorker = null;
+      reject(new Error(err.message || 'Enhance worker error'));
+    };
+
+    const copy = new Uint8Array(data);
+    enhanceWorker!.postMessage(
+      { id: jobId, type: 'enhance', data: copy, upscale, deblur },
+      [copy.buffer]
+    );
   });
 }
