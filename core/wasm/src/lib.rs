@@ -45,6 +45,8 @@ struct Options {
     watershed_detail: Option<u32>,
     /// One of "bw" | "poster" | "photo"; applied before the other fields.
     preset: Option<String>,
+    /// Pixel mode: fill sub-pixel hairline gaps with a 0.6px matching stroke (default true).
+    seam_fix: Option<bool>,
 }
 
 fn err(msg: impl std::fmt::Display) -> JsValue {
@@ -62,12 +64,13 @@ fn parse_hex(token: &str) -> Result<Color, JsValue> {
     Ok(Color::new(b(0..2)?, b(2..4)?, b(4..6)?))
 }
 
-fn config_from(options: JsValue) -> Result<Config, JsValue> {
+fn config_from(options: JsValue) -> Result<(Config, bool), JsValue> {
     let opts: Options = if options.is_undefined() || options.is_null() {
         Options::default()
     } else {
         serde_wasm_bindgen::from_value(options).map_err(err)?
     };
+    let seam_fix = opts.seam_fix.unwrap_or(true);
 
     let mut config = match opts.preset.as_deref() {
         Some("bw") => Config::from_preset(cloudsvg::Preset::Bw),
@@ -138,7 +141,7 @@ fn config_from(options: JsValue) -> Result<Config, JsValue> {
     if let Some(v) = opts.watershed_detail {
         config.watershed_detail = v;
     }
-    Ok(config)
+    Ok((config, seam_fix))
 }
 
 fn clean_alpha_fringe(pixels: &mut [u8]) {
@@ -231,18 +234,50 @@ fn de_antialias(pixels: &mut [u8], width: usize, height: usize) {
     }
 }
 
-fn to_svg(config: Config, mut img: ColorImage) -> Result<String, JsValue> {
+/// Bridge sub-pixel hairline seams between abutting pixel/cutout paths by
+/// adding a 0.6px stroke matching each element's own `fill` color.
+fn add_seam_stroke(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len() + svg.len() / 6);
+    let mut rest = svg;
+    let needle = "fill=\"";
+    while let Some(pos) = rest.find(needle) {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + needle.len()..];
+        if let Some(end) = after.find('"') {
+            let color = &after[..end];
+            out.push_str("fill=\"");
+            out.push_str(color);
+            out.push_str("\" stroke=\"");
+            out.push_str(color);
+            out.push_str("\" stroke-width=\"0.6\" stroke-linejoin=\"miter\"");
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(needle);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn to_svg(config: Config, mut img: ColorImage, seam_fix: bool) -> Result<String, JsValue> {
     clean_alpha_fringe(&mut img.pixels);
     if config.mode != cloudsvg::FitMode::Pixel {
         de_antialias(&mut img.pixels, img.width, img.height);
     }
-    config.build().map_err(err)?.to_svg(&img).map_err(err)
+    let is_pixel = config.mode == cloudsvg::FitMode::Pixel;
+    let svg = config.build().map_err(err)?.to_svg(&img).map_err(err)?;
+    if is_pixel && seam_fix {
+        Ok(add_seam_stroke(&svg))
+    } else {
+        Ok(svg)
+    }
 }
 
 /// Vectorize encoded image bytes (PNG/JPEG/GIF/BMP). Returns the SVG string.
 #[wasm_bindgen]
 pub fn vectorize_bytes(data: &[u8], options: JsValue) -> Result<String, JsValue> {
-    let config = config_from(options)?;
+    let (config, seam_fix) = config_from(options)?;
     let img = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()
         .map_err(err)?
@@ -257,6 +292,7 @@ pub fn vectorize_bytes(data: &[u8], options: JsValue) -> Result<String, JsValue>
             width,
             height,
         },
+        seam_fix,
     )
 }
 
@@ -275,7 +311,7 @@ pub fn vectorize_rgba(
             width * height * 4
         )));
     }
-    let config = config_from(options)?;
+    let (config, seam_fix) = config_from(options)?;
     to_svg(
         config,
         ColorImage {
@@ -283,5 +319,6 @@ pub fn vectorize_rgba(
             width,
             height,
         },
+        seam_fix,
     )
 }

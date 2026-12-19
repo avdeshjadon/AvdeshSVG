@@ -13,6 +13,8 @@ interface PreviewCanvasProps {
   fitMode: FitMode;
   highlightPixels: boolean;
   onToggleHighlightPixels: () => void;
+  seamFix: boolean;
+  onChangeSeamFix: (val: boolean) => void;
   canvasBg: 'checker' | 'light' | 'dark';
   isConverting: boolean;
   onFileSelect: (file: File) => void;
@@ -32,6 +34,8 @@ export default function PreviewCanvas({
   fitMode,
   highlightPixels,
   onToggleHighlightPixels,
+  seamFix,
+  onChangeSeamFix,
   canvasBg,
   isConverting,
   onFileSelect,
@@ -287,14 +291,34 @@ export default function PreviewCanvas({
             onPointerDown={(e) => e.stopPropagation()}
           >
             {fitMode === 'pixel' && svg && (
-              <button
-                type="button"
-                onClick={onToggleHighlightPixels}
-                className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
-                style={{ cursor: 'pointer' }}
-              >
-                {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
-              </button>
+              <>
+                <div className="segmented mini-pill">
+                  <button
+                    type="button"
+                    className={seamFix ? 'active' : ''}
+                    onClick={() => onChangeSeamFix(true)}
+                    title="Fill sub-pixel hairline gaps seamlessly"
+                  >
+                    Seamless
+                  </button>
+                  <button
+                    type="button"
+                    className={!seamFix ? 'active' : ''}
+                    onClick={() => onChangeSeamFix(false)}
+                    title="Normal raw pixel paths"
+                  >
+                    Raw
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={onToggleHighlightPixels}
+                  className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
+                  style={{ cursor: 'pointer' }}
+                >
+                  {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
+                </button>
+              </>
             )}
             {bgRemoved ? (
               <div className="bg-action-pill removed">

@@ -423,6 +423,10 @@ export default function Home() {
           fitMode={options.mode ?? 'spline'}
           highlightPixels={highlightPixels}
           onToggleHighlightPixels={() => setHighlightPixels((prev) => !prev)}
+          seamFix={options.seamFix ?? true}
+          onChangeSeamFix={(val) =>
+            setOptions((prev) => ({ ...prev, seamFix: val }))
+          }
           canvasBg={canvasBg}
           isConverting={isConverting}
           onFileSelect={handleFile}

@@ -35,6 +35,7 @@ export interface VTracerOptions {
   adaptiveWindow?: number;
   adaptiveT?: number;
   watershedDetail?: number;
+  seamFix?: boolean;
 }
 
 export const DEFAULT_OPTIONS: Required<
@@ -66,6 +67,7 @@ export const DEFAULT_OPTIONS: Required<
   adaptiveWindow: 0,
   adaptiveT: 15,
   watershedDetail: 128,
+  seamFix: true,
 };
 
 export interface VisualPreset {
