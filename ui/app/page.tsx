@@ -5,6 +5,7 @@ import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
+import { aiEnhanceImage } from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
 import {
   DEFAULT_OPTIONS,
@@ -12,7 +13,6 @@ import {
   VTracerOptions,
   VisualPresetId,
   cancelActiveTrace,
-  enhanceImage,
   vectorizeBytes,
 } from '@/lib/cloudsvg';
 
@@ -60,9 +60,11 @@ export default function Home() {
   const [bgRemoved, setBgRemoved] = useState<boolean>(false);
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
   const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
+  const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
   const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
-  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4 | 8>(2);
-  const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.4);
+  const [enhanceProgress, setEnhanceProgress] = useState<string | null>(null);
+  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4 | 8>(4);
+  const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
   const [imageSize, setImageSize] = useState<{
     width: number;
     height: number;
@@ -123,6 +125,11 @@ export default function Home() {
     setRawImageBytes(buffer);
     setImageBytes(buffer);
     setBgRemoved(false);
+    setEnhancedBytes(null);
+    setEnhancedUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
     setSvg(null);
     setRawOriginalUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
@@ -185,40 +192,55 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [imageBytes, options, autoConvert, convert]);
 
-  // Independent raster Before/After preview for Enhancer tab
+  // Run local RealESR-AnimeVideo-v3 AI enhancement when Enhancer tab is active
   useEffect(() => {
-    if (!imageBytes || (enhanceUpscale <= 1 && enhanceDeblur <= 0.01)) {
+    if (viewMode !== 'enhance' || !originalUrl || enhanceUpscale <= 1) {
       return;
     }
 
-    let cancelled = false;
+    const controller = new AbortController();
     const timer = setTimeout(async () => {
       setIsEnhancing(true);
+      setEnhanceProgress('Loading AI…');
       try {
-        const url = await enhanceImage(imageBytes, enhanceUpscale, enhanceDeblur);
-        if (cancelled) {
-          URL.revokeObjectURL(url);
+        const res = await aiEnhanceImage(
+          originalUrl,
+          enhanceUpscale as 2 | 4 | 8,
+          enhanceDeblur,
+          (done, total) => {
+            if (!controller.signal.aborted) {
+              setEnhanceProgress(`AI ${done}/${total}`);
+            }
+          },
+          controller.signal
+        );
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(res.url);
           return;
         }
         setEnhancedUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev);
-          return url;
+          return res.url;
         });
+        setEnhancedBytes(res.bytes);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg !== 'CANCELLED' && !cancelled) {
+        if (msg !== 'CANCELLED' && !controller.signal.aborted) {
           showToast(msg, true);
         }
       } finally {
-        if (!cancelled) setIsEnhancing(false);
+        if (!controller.signal.aborted) {
+          setIsEnhancing(false);
+          setEnhanceProgress(null);
+        }
       }
-    }, 80);
+    }, 120);
 
     return () => {
-      cancelled = true;
+      controller.abort();
       clearTimeout(timer);
     };
-  }, [imageBytes, enhanceUpscale, enhanceDeblur, showToast]);
+  }, [viewMode, originalUrl, enhanceUpscale, enhanceDeblur, showToast]);
 
   const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
 
@@ -345,23 +367,32 @@ export default function Home() {
   };
 
   const handleGenerateForEnhanced = () => {
-    if (!imageBytes) return;
+    const targetBytes =
+      enhanceUpscale > 1 && enhancedBytes ? enhancedBytes : imageBytes;
+    if (!targetBytes) return;
+    cancelActiveTrace();
+    runCounter.current += 1;
+    setSvg(null);
     const nextOpts: VTracerOptions = {
       ...options,
-      upscale: enhanceUpscale,
-      deblur: enhanceDeblur,
+      upscale: 1,
+      deblur: 0,
     };
+    const isSameBytes = targetBytes === imageBytes;
+    if (enhanceUpscale > 1 && enhancedBytes) {
+      setImageBytes(enhancedBytes);
+    }
     setOptions(nextOpts);
     setViewMode('compare');
-    if (!autoConvert) {
-      convert(imageBytes, nextOpts);
+    if (!autoConvert || isSameBytes) {
+      convert(targetBytes, nextOpts);
     }
   };
 
-  const enhanceActive =
-    enhanceUpscale > 1 || enhanceDeblur > 0.01;
+  const enhanceActive = enhanceUpscale > 1;
   const activeEnhancedUrl = enhanceActive ? enhancedUrl : null;
   const activeIsEnhancing = enhanceActive ? isEnhancing : false;
+  const activeEnhanceProgress = enhanceActive ? enhanceProgress : null;
 
   return (
     <>
@@ -479,6 +510,7 @@ export default function Home() {
           originalUrl={originalUrl}
           enhancedUrl={activeEnhancedUrl}
           isEnhancing={activeIsEnhancing}
+          enhanceProgress={activeEnhanceProgress}
           enhanceUpscale={enhanceUpscale}
           enhanceDeblur={enhanceDeblur}
           onChangeEnhanceUpscale={setEnhanceUpscale}

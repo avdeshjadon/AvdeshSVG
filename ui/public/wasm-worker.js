@@ -4,7 +4,7 @@ let ready = null;
 
 async function ensureInit() {
   if (!ready) {
-    ready = init('/wasm/cloudsvg_wasm_bg.wasm');
+    ready = init({ module_or_path: '/wasm/cloudsvg_wasm_bg.wasm' });
   }
   await ready;
 }

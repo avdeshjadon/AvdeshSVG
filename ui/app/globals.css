@@ -229,9 +229,24 @@ button:not(:disabled):active {
 .tool-btn:hover { background: var(--yellow); }
 .tool-btn.active { background: var(--accent); color: var(--accent-ink); }
 
-.mode-badge, .zoom-readout {
+.viewport-topbar {
   position: absolute;
-  z-index: 5;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: none;
+}
+.viewport-topbar > * {
+  pointer-events: auto;
+}
+
+.mode-badge, .zoom-readout {
   padding: 4px 10px;
   border: 2px solid var(--ink);
   border-radius: 999px;
@@ -241,17 +256,14 @@ button:not(:disabled):active {
   box-shadow: 2px 2px 0 var(--ink);
   pointer-events: none;
 }
-.mode-badge { top: 12px; left: 12px; background: var(--yellow); }
-.zoom-readout { bottom: 12px; left: 12px; }
+.mode-badge { background: var(--yellow); }
+.zoom-readout { position: absolute; z-index: 5; bottom: 12px; left: 12px; }
 
 .bg-action-wrap {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-  z-index: 7;
   display: flex;
   align-items: center;
   gap: 6px;
+  margin-left: auto;
 }
 .bg-action-pill {
   display: inline-flex;
@@ -622,11 +634,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
 }
 
 .enhancer-center-pill {
-  position: absolute;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 7;
   display: inline-flex;
   align-items: center;
   gap: 8px;

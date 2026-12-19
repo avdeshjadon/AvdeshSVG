@@ -9,6 +9,7 @@ interface PreviewCanvasProps {
   originalUrl: string | null;
   enhancedUrl: string | null;
   isEnhancing: boolean;
+  enhanceProgress?: string | null;
   enhanceUpscale: 1 | 2 | 4 | 8;
   enhanceDeblur: number;
   onChangeEnhanceUpscale: (val: 1 | 2 | 4 | 8) => void;
@@ -37,6 +38,7 @@ export default function PreviewCanvas({
   originalUrl,
   enhancedUrl,
   isEnhancing,
+  enhanceProgress,
   enhanceUpscale,
   enhanceDeblur,
   onChangeEnhanceUpscale,
@@ -121,7 +123,9 @@ export default function PreviewCanvas({
     }
 
     if (!parsedSvg.hasAttribute('viewBox')) {
-      parsedSvg.setAttribute('viewBox', `0 0 ${stageW} ${stageH}`);
+      const svgW = parseFloat(parsedSvg.getAttribute('width') ?? '') || stageW;
+      const svgH = parseFloat(parsedSvg.getAttribute('height') ?? '') || stageH;
+      parsedSvg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
     }
 
     const children = Array.from(parsedSvg.children);
@@ -285,136 +289,129 @@ export default function PreviewCanvas({
         onDragLeave={() => setIsDragOver(false)}
         onDrop={handleDrop}
       >
-        <div className="mode-badge">
-          {modeLabel}
-          {mode === 'enhance'
-            ? isEnhancing
-              ? ' • Enhancing…'
-              : ` • ${enhanceUpscale === 1 ? '1x' : `${enhanceUpscale}x`}`
-            : stats && !isConverting && !activeStreamProgress
-              ? ` • ${stats.paths} paths • ${stats.kb} KB`
-              : ''}
-        </div>
+        <div className="viewport-topbar" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="mode-badge">
+            {modeLabel}
+            {mode === 'enhance'
+              ? isEnhancing
+                ? ` • ${enhanceProgress || 'Enhancing…'}`
+                : ` • ${enhanceUpscale === 1 ? '1x' : `${enhanceUpscale}x AI`}`
+              : stats && !isConverting && !activeStreamProgress
+                ? ` • ${stats.paths} paths • ${stats.kb} KB`
+                : ''}
+          </div>
 
-        {/* Center Upscale & Deblur Pill in Enhancer Mode */}
-        {mode === 'enhance' && originalUrl && (
-          <div
-            className="enhancer-center-pill"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <div className="segmented mini-pill">
-              {([1, 2, 4, 8] as const).map((scaleVal) => (
-                <button
-                  key={scaleVal}
-                  type="button"
-                  className={enhanceUpscale === scaleVal ? 'active' : ''}
-                  onClick={() => onChangeEnhanceUpscale(scaleVal)}
-                >
-                  {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
-                </button>
-              ))}
+          {/* Center Upscale & Deblur Pill in Enhancer Mode */}
+          {mode === 'enhance' && originalUrl && (
+            <div className="enhancer-center-pill">
+              <div className="segmented mini-pill">
+                {([1, 2, 4, 8] as const).map((scaleVal) => (
+                  <button
+                    key={scaleVal}
+                    type="button"
+                    className={enhanceUpscale === scaleVal ? 'active' : ''}
+                    onClick={() => onChangeEnhanceUpscale(scaleVal)}
+                  >
+                    {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
+                  </button>
+                ))}
+              </div>
+              <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
+                <span>Deblur</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  value={Math.round(enhanceDeblur * 100)}
+                  onChange={(e) =>
+                    onChangeEnhanceDeblur(Number(e.target.value) / 100)
+                  }
+                />
+              </label>
             </div>
-            <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
-              <span>Deblur</span>
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={5}
-                value={Math.round(enhanceDeblur * 100)}
-                onChange={(e) =>
-                  onChangeEnhanceDeblur(Number(e.target.value) / 100)
-                }
-              />
-            </label>
-          </div>
-        )}
+          )}
 
-        {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
-          <div className="analyzing-pill">
-            <span className="analyzing-spinner" />
-            <span>
-              {isConverting
-                ? 'Analyzing & tracing…'
-                : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
-            </span>
-          </div>
-        ) : mode === 'enhance' && originalUrl ? (
-          <div
-            className="bg-action-wrap"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              disabled={isEnhancing || isConverting}
-              onClick={onGenerateForEnhanced}
-              className="bg-action-pill action"
-            >
-              {isEnhancing ? 'Enhancing…' : 'Generate SVG for This'}
-            </button>
-          </div>
-        ) : originalUrl && hasTransparency !== null ? (
-          <div
-            className="bg-action-wrap"
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            {fitMode === 'pixel' && svg && (
-              <>
-                <div className="segmented mini-pill">
-                  <button
-                    type="button"
-                    className={seamFix ? 'active' : ''}
-                    onClick={() => onChangeSeamFix(true)}
-                    title="Fill sub-pixel hairline gaps seamlessly"
-                  >
-                    Seamless
-                  </button>
-                  <button
-                    type="button"
-                    className={!seamFix ? 'active' : ''}
-                    onClick={() => onChangeSeamFix(false)}
-                    title="Normal raw pixel paths"
-                  >
-                    Raw
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={onToggleHighlightPixels}
-                  className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
-                  style={{ cursor: 'pointer' }}
-                >
-                  {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
-                </button>
-              </>
-            )}
-            {bgRemoved ? (
-              <div className="bg-action-pill removed">
-                <span>BG Removed</span>
-                <button
-                  type="button"
-                  onClick={onUndoBackground}
-                  className="bg-pill-btn"
-                >
-                  Undo
-                </button>
-              </div>
-            ) : hasTransparency ? (
-              <div className="bg-action-pill muted">
-                <span>No Background Available</span>
-              </div>
-            ) : (
+          {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
+            <div className="analyzing-pill">
+              <span className="analyzing-spinner" />
+              <span>
+                {isConverting
+                  ? 'Analyzing & tracing…'
+                  : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
+              </span>
+            </div>
+          ) : mode === 'enhance' && originalUrl ? (
+            <div className="bg-action-wrap">
               <button
                 type="button"
-                disabled={isRemovingBg}
-                onClick={onRemoveBackground}
+                disabled={isEnhancing || isConverting}
+                onClick={onGenerateForEnhanced}
                 className="bg-action-pill action"
               >
-                {isRemovingBg ? 'Removing BG…' : 'Remove Background'}
+                {isEnhancing ? 'Enhancing…' : 'Generate SVG for This'}
               </button>
-            )}
-          </div>
-        ) : null}
+            </div>
+          ) : originalUrl && hasTransparency !== null ? (
+            <div className="bg-action-wrap">
+              {fitMode === 'pixel' && svg && (
+                <>
+                  <div className="segmented mini-pill">
+                    <button
+                      type="button"
+                      className={seamFix ? 'active' : ''}
+                      onClick={() => onChangeSeamFix(true)}
+                      title="Fill sub-pixel hairline gaps seamlessly"
+                    >
+                      Seamless
+                    </button>
+                    <button
+                      type="button"
+                      className={!seamFix ? 'active' : ''}
+                      onClick={() => onChangeSeamFix(false)}
+                      title="Normal raw pixel paths"
+                    >
+                      Raw
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onToggleHighlightPixels}
+                    className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
+                    style={{ cursor: 'pointer' }}
+                  >
+                    {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
+                  </button>
+                </>
+              )}
+              {bgRemoved ? (
+                <div className="bg-action-pill removed">
+                  <span>BG Removed</span>
+                  <button
+                    type="button"
+                    onClick={onUndoBackground}
+                    className="bg-pill-btn"
+                  >
+                    Undo
+                  </button>
+                </div>
+              ) : hasTransparency ? (
+                <div className="bg-action-pill muted">
+                  <span>No Background Available</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isRemovingBg}
+                  onClick={onRemoveBackground}
+                  className="bg-action-pill action"
+                >
+                  {isRemovingBg ? 'Removing BG…' : 'Remove Background'}
+                </button>
+              )}
+            </div>
+          ) : null}
+        </div>
 
         <div className="zoom-readout">{Math.round(scale * 100)}%</div>
 
