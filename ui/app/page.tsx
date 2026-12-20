@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import AiToolsPanel from '@/components/AiToolsPanel';
+import AiToolsPanel, { ImageSizeMeta } from '@/components/AiToolsPanel';
 import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
@@ -75,6 +75,10 @@ export default function Home() {
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
   const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
   const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
+  const [enhancedDimensions, setEnhancedDimensions] = useState<{
+    width: number;
+    height: number;
+  } | null>(null);
   const [usingEnhanced, setUsingEnhanced] = useState<boolean>(false);
   const [activeImageHash, setActiveImageHash] = useState<string | null>(null);
   const enhanceJob = useSyncExternalStore<EnhanceJobState>(
@@ -151,6 +155,7 @@ export default function Home() {
     setBgRemoved(false);
     setUsingEnhanced(false);
     setEnhancedBytes(null);
+    setEnhancedDimensions(null);
     setEnhancedUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return null;
@@ -249,6 +254,7 @@ export default function Home() {
           return res.url;
         });
         setEnhancedBytes(res.bytes);
+        setEnhancedDimensions({ width: res.width, height: res.height });
       } catch (err) {
         if (!cancelled) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -408,6 +414,7 @@ export default function Home() {
     setImageBytes(null);
     setActiveImageHash(null);
     setEnhancedBytes(null);
+    setEnhancedDimensions(null);
     setUsingEnhanced(false);
     setBgRemoved(false);
     setImageSize(null);
@@ -487,6 +494,29 @@ export default function Home() {
   const activeIsEnhancing = enhanceActive ? isEnhancingNow : false;
   const activeEnhanceProgressPct = enhanceActive ? enhanceJob.progress : 0;
   const isAlreadyEnhanced = enhanceJob.status === 'done' && Boolean(activeEnhancedUrl);
+
+  const formatByteSize = (len: number) =>
+    len >= 1024 * 1024
+      ? `${(len / (1024 * 1024)).toFixed(2)} MB`
+      : `${(len / 1024).toFixed(1)} KB`;
+
+  const beforeSizeInfo: ImageSizeMeta | null =
+    rawImageBytes && imageSize
+      ? {
+          width: imageSize.width,
+          height: imageSize.height,
+          sizeText: formatByteSize(rawImageBytes.length),
+        }
+      : null;
+
+  const afterSizeInfo: ImageSizeMeta | null =
+    enhanceActive && enhancedBytes && enhancedDimensions
+      ? {
+          width: enhancedDimensions.width,
+          height: enhancedDimensions.height,
+          sizeText: formatByteSize(enhancedBytes.length),
+        }
+      : null;
 
   return (
     <>
@@ -624,6 +654,9 @@ export default function Home() {
             isEnhancing={activeIsEnhancing}
             isAlreadyEnhanced={isAlreadyEnhanced}
             enhanceProgressPct={activeEnhanceProgressPct}
+            enhanceUpscale={enhanceUpscale}
+            beforeSize={beforeSizeInfo}
+            afterSize={afterSizeInfo}
             onOpenEnhancer={() => {
               if (enhanceUpscale === 1) setEnhanceUpscale(2);
               setViewMode('enhance');

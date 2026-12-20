@@ -2,11 +2,20 @@
 
 import React from 'react';
 
+export interface ImageSizeMeta {
+  width: number;
+  height: number;
+  sizeText: string;
+}
+
 interface AiToolsPanelProps {
   hasImage: boolean;
   isEnhancing: boolean;
   isAlreadyEnhanced: boolean;
   enhanceProgressPct: number;
+  enhanceUpscale: 1 | 2 | 4;
+  beforeSize?: ImageSizeMeta | null;
+  afterSize?: ImageSizeMeta | null;
   onOpenEnhancer: () => void;
   onToggleCollapse?: () => void;
 }
@@ -16,6 +25,9 @@ export default function AiToolsPanel({
   isEnhancing,
   isAlreadyEnhanced,
   enhanceProgressPct,
+  enhanceUpscale,
+  beforeSize,
+  afterSize,
   onOpenEnhancer,
   onToggleCollapse,
 }: AiToolsPanelProps) {
@@ -26,22 +38,14 @@ export default function AiToolsPanel({
         <div className="accordion-head" style={{ cursor: 'default' }}>
           <span>AI Enhancer</span>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span
-              className="badge"
-              style={
-                isAlreadyEnhanced && !isEnhancing
-                  ? { background: 'var(--mint)', color: 'var(--ink)', borderColor: 'var(--ink)' }
-                  : isEnhancing
-                    ? { background: 'var(--yellow)', color: 'var(--ink)', borderColor: 'var(--ink)' }
-                    : undefined
-              }
-            >
-              {isEnhancing
-                ? 'Enhancing…'
-                : isAlreadyEnhanced
-                  ? 'Already Enhanced'
-                  : '2x / 4x'}
-            </span>
+            {isEnhancing && (
+              <span
+                className="badge"
+                style={{ background: 'var(--yellow)', color: 'var(--ink)', borderColor: 'var(--ink)' }}
+              >
+                Enhancing…
+              </span>
+            )}
             {onToggleCollapse && (
               <button
                 type="button"
@@ -79,6 +83,34 @@ export default function AiToolsPanel({
                 ? 'Already Enhanced'
                 : 'Enhance'}
           </button>
+
+          {beforeSize && (
+            <div className="info-block" style={{ marginTop: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                <strong>Original:</strong>
+                <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: '11px' }}>
+                  {beforeSize.width}×{beforeSize.height} • {beforeSize.sizeText}
+                </span>
+              </div>
+              {afterSize && enhanceUpscale > 1 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    gap: '6px',
+                    marginTop: '6px',
+                    paddingTop: '6px',
+                    borderTop: '1px solid var(--line)',
+                  }}
+                >
+                  <strong>{enhanceUpscale}x:</strong>
+                  <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: 'var(--accent)', fontWeight: 700 }}>
+                    {afterSize.width}×{afterSize.height} • {afterSize.sizeText}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </aside>

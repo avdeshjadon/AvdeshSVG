@@ -361,64 +361,57 @@ export default function PreviewCanvas({
                 <span>Left Panel</span>
               </button>
             )}
-            <div className="mode-badge">
-              {modeLabel}
-              {mode === 'enhance'
-                ? isEnhancing
-                  ? ' • Enhancing…'
-                  : enhanceUpscale === 1
-                    ? ' • Off'
-                    : hasEnhanced
-                      ? ` • ${enhanceUpscale}x • Already Enhanced`
-                      : ` • ${enhanceUpscale}x AI`
-                : stats && !isConverting && !activeStreamProgress
+            {mode !== 'enhance' && (
+              <div className="mode-badge">
+                {modeLabel}
+                {stats && !isConverting && !activeStreamProgress
                   ? ` • ${stats.paths} paths • ${stats.kb} KB`
                   : ''}
-            </div>
-          </div>
-
-          {/* Center Upscale & Deblur Pill in Enhancer Mode */}
-          {mode === 'enhance' && originalUrl && (
-            <div className="enhancer-center-pill">
-              <div className="segmented mini-pill">
-                {([1, 2, 4] as const).map((scaleVal) => (
-                  <button
-                    key={scaleVal}
-                    type="button"
-                    className={enhanceUpscale === scaleVal ? 'active' : ''}
-                    onClick={() => onChangeEnhanceUpscale(scaleVal)}
-                  >
-                    {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
-                  </button>
-                ))}
               </div>
-              <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
-                <span>Deblur</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  step={5}
-                  value={Math.round(enhanceDeblur * 100)}
-                  onChange={(e) =>
-                    onChangeEnhanceDeblur(Number(e.target.value) / 100)
-                  }
-                />
-              </label>
-              {isEnhancing && (
-                <div
-                  className="ai-progress-track"
-                  title="Enhancing in background"
-                  aria-label="Enhancing progress"
-                >
-                  <div
-                    className="ai-progress-fill"
-                    style={{ width: `${Math.max(8, enhanceProgressPct)}%` }}
-                  />
+            )}
+            {/* Left-aligned Upscale & Deblur Pill in Enhancer Mode */}
+            {mode === 'enhance' && originalUrl && (
+              <div className="enhancer-center-pill">
+                <div className="segmented mini-pill">
+                  {([1, 2, 4] as const).map((scaleVal) => (
+                    <button
+                      key={scaleVal}
+                      type="button"
+                      className={enhanceUpscale === scaleVal ? 'active' : ''}
+                      onClick={() => onChangeEnhanceUpscale(scaleVal)}
+                    >
+                      {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
+                    </button>
+                  ))}
                 </div>
-              )}
-            </div>
-          )}
+                <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
+                  <span>Deblur</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={5}
+                    value={Math.round(enhanceDeblur * 100)}
+                    onChange={(e) =>
+                      onChangeEnhanceDeblur(Number(e.target.value) / 100)
+                    }
+                  />
+                </label>
+                {isEnhancing && (
+                  <div
+                    className="ai-progress-track"
+                    title="Enhancing in background"
+                    aria-label="Enhancing progress"
+                  >
+                    <div
+                      className="ai-progress-fill"
+                      style={{ width: `${Math.max(8, enhanceProgressPct)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
