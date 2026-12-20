@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * Graphic: balanced color clustering with stacked smooth splines for logos & icons.
+ * Graphic: clean brand-accurate color clustering with crisp corners
+ * and ultra-smooth splines for logos, badges, and UI icons.
  */
 export const graphicPreset: VisualPreset = {
   id: 'graphic',
@@ -12,9 +13,14 @@ export const graphicPreset: VisualPreset = {
     clustering: 'color-cluster',
     hierarchical: 'stacked',
     mode: 'spline',
-    colorPrecision: 6,
-    layerDifference: 16,
-    filterSpeckle: 4,
-    cornerThreshold: 60,
+    colorPrecision: 7,
+    layerDifference: 20,
+    filterSpeckle: 5,
+    cornerThreshold: 52,
+    lengthThreshold: 3.5,
+    maxIterations: 16,
+    spliceThreshold: 40,
+    pathPrecision: 3,
+    optimize: 1,
   },
 };

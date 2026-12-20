@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * B/W Drawing: crisp global-threshold binary tracing with smooth spline curves.
+ * B/W Drawing: crisp global-threshold binary tracing with high-iteration smooth splines
+ * and preserved sharp ink tips.
  */
 export const bwDrawingPreset: VisualPreset = {
   id: 'bw-drawing',
@@ -12,11 +13,14 @@ export const bwDrawingPreset: VisualPreset = {
     preset: 'bw',
     clustering: 'bw',
     mode: 'spline',
-    filterSpeckle: 4,
-    cornerThreshold: 60,
-    lengthThreshold: 4.0,
-    spliceThreshold: 45,
+    filterSpeckle: 3,
+    cornerThreshold: 55,
+    lengthThreshold: 3.5,
+    maxIterations: 14,
+    spliceThreshold: 40,
+    pathPrecision: 3,
+    optimize: 1,
     adaptive: false,
-    binaryThreshold: 128,
+    binaryThreshold: 132,
   },
 };

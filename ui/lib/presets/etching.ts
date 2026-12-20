@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * Etching: sharp polygon fitting with adaptive B/W thresholding for cross-hatching.
+ * Etching: tight local adaptive polygon tracing that keeps dense cross-hatching,
+ * woodcut lines, and stipple textures razor-sharp.
  */
 export const etchingPreset: VisualPreset = {
   id: 'etching',
@@ -12,9 +13,12 @@ export const etchingPreset: VisualPreset = {
     clustering: 'bw',
     mode: 'polygon',
     filterSpeckle: 1,
-    cornerThreshold: 30,
-    lengthThreshold: 2.0,
+    cornerThreshold: 25,
+    lengthThreshold: 1.8,
+    pathPrecision: 3,
+    optimize: 1,
     adaptive: true,
-    adaptiveT: 12,
+    adaptiveWindow: 11,
+    adaptiveT: 10,
   },
 };

@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * Illustration: higher color fidelity & tighter layer steps for cartoon/anime art.
+ * Illustration: rich color fidelity, cel-shading preservation, and smooth
+ * high-iteration curves for cartoon, anime, and character artwork.
  */
 export const illustrationPreset: VisualPreset = {
   id: 'illustration',
@@ -13,8 +14,13 @@ export const illustrationPreset: VisualPreset = {
     hierarchical: 'stacked',
     mode: 'spline',
     colorPrecision: 7,
-    layerDifference: 12,
+    layerDifference: 14,
     filterSpeckle: 4,
-    cornerThreshold: 60,
+    cornerThreshold: 58,
+    lengthThreshold: 3.2,
+    maxIterations: 16,
+    spliceThreshold: 42,
+    pathPrecision: 3,
+    optimize: 1,
   },
 };

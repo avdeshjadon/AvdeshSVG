@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * Pixel Art: exact pixel-grid cutout tracing preserving every crisp pixel edge.
+ * Pixel Art: zero-speckle cutout pixel-grid tracing with seamless sub-pixel
+ * gap fixing for crisp 8-bit/16-bit sprites.
  */
 export const pixelArtPreset: VisualPreset = {
   id: 'pixel-art',
@@ -15,5 +16,8 @@ export const pixelArtPreset: VisualPreset = {
     colorPrecision: 8,
     layerDifference: 1,
     filterSpeckle: 0,
+    pathPrecision: 2,
+    optimize: 1,
+    seamFix: true,
   },
 };

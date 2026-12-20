@@ -1,7 +1,8 @@
 import { DEFAULT_OPTIONS, VisualPreset } from './types';
 
 /**
- * Photo: aggressive speckle filtering & wider layer steps for photographic gradients.
+ * Photo: organic flowing curves, noise/speckle cleanup, and compact SVG optimization
+ * for natural photographs, portraits, and landscapes.
  */
 export const photoPreset: VisualPreset = {
   id: 'photo',
@@ -13,9 +14,14 @@ export const photoPreset: VisualPreset = {
     clustering: 'color-cluster',
     hierarchical: 'stacked',
     mode: 'spline',
-    filterSpeckle: 10,
+    filterSpeckle: 12,
     colorPrecision: 8,
-    layerDifference: 48,
-    cornerThreshold: 180,
+    layerDifference: 36,
+    cornerThreshold: 140,
+    lengthThreshold: 5.0,
+    maxIterations: 12,
+    spliceThreshold: 55,
+    pathPrecision: 2,
+    optimize: 2,
   },
 };
