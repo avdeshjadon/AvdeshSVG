@@ -1018,20 +1018,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   gap: 5px;
   min-width: 0;
 }
-.corner-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  border: 1.5px solid var(--ink);
-  flex-shrink: 0;
-}
-.corner-dot.square {
-  border-radius: 2px;
-}
-.corner-dot.diamond {
-  border-radius: 2px;
-  transform: rotate(45deg);
-}
 .corner-list {
   display: flex;
   flex-direction: column;
@@ -1179,20 +1165,6 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   align-items: center;
   gap: 5px;
   min-width: 0;
-}
-.corner-dot {
-  width: 9px;
-  height: 9px;
-  border-radius: 999px;
-  border: 1.5px solid var(--ink);
-  flex-shrink: 0;
-}
-.corner-dot.square {
-  border-radius: 2px;
-}
-.corner-dot.diamond {
-  border-radius: 2px;
-  transform: rotate(45deg);
 }
 .corner-list {
   display: flex;
