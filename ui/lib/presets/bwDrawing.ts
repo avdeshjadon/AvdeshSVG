@@ -18,6 +18,7 @@ export const bwDrawingPreset: VisualPreset = {
     lengthThreshold: 3.5,
     maxIterations: 14,
     spliceThreshold: 40,
+    simplify: 1.5,
     pathPrecision: 3,
     optimize: 1,
     adaptive: false,
