@@ -5,12 +5,7 @@ export type FitMode = 'pixel' | 'polygon' | 'spline';
 
 export type VisualPresetId =
   | 'bw-drawing'
-  | 'line-art'
-  | 'graphic'
-  | 'illustration'
   | 'poster'
-  | 'photo'
-  | 'etching'
   | 'pixel-art';
 
 export interface VTracerOptions {

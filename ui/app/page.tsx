@@ -154,6 +154,13 @@ export default function Home() {
     img.src = url;
 
     setFileName(baseName);
+    setViewMode('compare');
+    setActivePreset(null);
+    setOptions({ ...DEFAULT_OPTIONS });
+    setShowCorners(false);
+    setSelectedCornerId(null);
+    setOutlineSvg(null);
+    setOutlineIsNeural(false);
     setRawImageBytes(buffer);
     setImageBytes(buffer);
     setBgRemoved(false);
@@ -227,23 +234,24 @@ export default function Home() {
     setOutlineIsNeural(false);
   }, [imageBytes]);
 
+  // Pre-compute clean Outlines in the background so switching between
+  // Compare, Vector, and Outlines is instant without UI lag.
   useEffect(() => {
-    if (viewMode !== 'outlines' || !imageBytes) return;
+    if (!imageBytes) return;
     const useNeural = Boolean(activeImageHash && enhanceJob.status === 'done');
     if (outlineSvg && (!useNeural || outlineIsNeural)) return;
 
     let cancelled = false;
-    setIsConverting(true);
     (async () => {
       try {
         let targetBytes = imageBytes;
-        let is4x = false;
+        let is2x = false;
         if (useNeural && activeImageHash) {
-          const enhanced = await renderEnhancedFromCache(activeImageHash, 4, 0.4);
+          const enhanced = await renderEnhancedFromCache(activeImageHash, 2, 0.25);
           if (enhanced) {
             URL.revokeObjectURL(enhanced.url);
             targetBytes = enhanced.bytes;
-            is4x = true;
+            is2x = true;
           }
         }
         if (cancelled) return;
@@ -251,36 +259,36 @@ export default function Home() {
           preset: 'bw',
           clustering: 'bw',
           mode: 'spline',
-          filterSpeckle: is4x ? 14 : 3,
+          filterSpeckle: is2x ? 6 : 3,
           cornerThreshold: 55,
-          lengthThreshold: is4x ? 7.0 : 3.5,
+          lengthThreshold: is2x ? 4.5 : 3.5,
           maxIterations: 16,
           spliceThreshold: 40,
-          simplify: is4x ? 3.2 : 1.4,
+          simplify: is2x ? 2.0 : 1.4,
           pathPrecision: 3,
           optimize: 1,
           hybrid: true,
           hybridMax: 165,
           binaryThreshold: 62,
-          adaptiveWindow: is4x ? 65 : 19,
+          adaptiveWindow: is2x ? 35 : 19,
           adaptiveT: 15,
         });
         if (!cancelled) {
           setOutlineSvg(res);
-          setOutlineIsNeural(is4x);
+          setOutlineIsNeural(is2x);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (!cancelled && msg !== 'CANCELLED') showToast(msg, true);
-      } finally {
-        if (!cancelled) setIsConverting(false);
+        if (!cancelled && msg !== 'CANCELLED' && viewMode === 'outlines') {
+          showToast(msg, true);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [viewMode, imageBytes, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, showToast]);
+  }, [imageBytes, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, viewMode, showToast]);
 
   useEffect(() => {
     if (!imageBytes || !autoConvert) return;

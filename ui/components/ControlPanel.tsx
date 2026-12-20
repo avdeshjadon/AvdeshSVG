@@ -206,26 +206,6 @@ export default function ControlPanel({
 
       {/* 1. Clustering */}
       <Accordion title="Clustering" defaultOpen>
-        <div className="segmented" style={{ width: '100%' }}>
-          {(
-            [
-              { id: 'bw', label: 'B/W' },
-              { id: 'color-cluster', label: 'Color' },
-              { id: 'watershed', label: 'Watershed' },
-            ] as { id: Clustering; label: string }[]
-          ).map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              style={{ flex: 1 }}
-              className={clustering === c.id ? 'active' : ''}
-              onClick={() => update({ clustering: c.id })}
-            >
-              {c.label}
-            </button>
-          ))}
-        </div>
-
         {clustering === 'color-cluster' && (
           <>
             <TuneSlider
@@ -243,16 +223,6 @@ export default function ControlPanel({
               onChange={(v) => update({ layerDifference: v })}
             />
           </>
-        )}
-
-        {clustering === 'watershed' && (
-          <TuneSlider
-            label="Watershed Detail"
-            value={options.watershedDetail ?? 128}
-            min={0}
-            max={300}
-            onChange={(v) => update({ watershedDetail: v })}
-          />
         )}
 
         {clustering === 'bw' && (

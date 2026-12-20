@@ -191,10 +191,16 @@ export default function PreviewCanvas({
       return;
     }
 
-    // Target ~22 frames (~360ms at 60fps) regardless of whether there are 50 or 5,000 paths.
-    const batchSize = Math.max(2, Math.ceil(total / 22));
+    // Stream paths layer-by-layer over ~750ms so each layer's build-up is clearly visible.
+    const smallCount = total <= 45;
+    const batchSize = smallCount ? 1 : Math.max(1, Math.ceil(total / 42));
+    const stepDelayMs = smallCount
+      ? Math.min(45, Math.max(18, Math.floor(800 / total)))
+      : 0;
+
     let index = 0;
     let rafId = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
     let cancelled = false;
 
     const step = () => {
@@ -209,7 +215,13 @@ export default function PreviewCanvas({
 
       if (index < total) {
         setStreamProgress({ shown: index, total });
-        rafId = requestAnimationFrame(step);
+        if (stepDelayMs > 0) {
+          timerId = setTimeout(() => {
+            rafId = requestAnimationFrame(step);
+          }, stepDelayMs);
+        } else {
+          rafId = requestAnimationFrame(step);
+        }
       } else {
         setStreamProgress(null);
       }
@@ -219,6 +231,7 @@ export default function PreviewCanvas({
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
+      if (timerId !== null) clearTimeout(timerId);
     };
   }, [svg, stageW, stageH]);
 
