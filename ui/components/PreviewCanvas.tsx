@@ -40,8 +40,6 @@ interface PreviewCanvasProps {
   rightCollapsed?: boolean;
   onToggleLeftCollapse?: () => void;
   onToggleRightCollapse?: () => void;
-  showCorners?: boolean;
-  onToggleCorners?: () => void;
   cornerSummary?: CornerSummary;
   cornerFilter?: 'all' | CornerKind;
   selectedCornerId?: string | null;
@@ -82,8 +80,6 @@ export default function PreviewCanvas({
   rightCollapsed = false,
   onToggleLeftCollapse,
   onToggleRightCollapse,
-  showCorners = false,
-  onToggleCorners,
   cornerSummary,
   cornerFilter = 'all',
   selectedCornerId = null,
@@ -456,21 +452,6 @@ export default function PreviewCanvas({
               </div>
             ) : originalUrl && hasTransparency !== null ? (
               <div className="bg-action-wrap">
-                {mode === 'outlines' && svg && onToggleCorners && (
-                  <button
-                    type="button"
-                    onClick={onToggleCorners}
-                    className={`bg-action-pill ${showCorners ? 'removed' : ''}`}
-                    style={{
-                      cursor: 'pointer',
-                      background: showCorners ? 'var(--yellow)' : '#fff',
-                      color: 'var(--ink)',
-                    }}
-                    title="Highlight geometric corners in outlines"
-                  >
-                    {showCorners ? 'Corners: ON' : 'Corners'}
-                  </button>
-                )}
                 {fitMode === 'pixel' && svg && (
                   <>
                     <div className="segmented mini-pill">
@@ -614,7 +595,6 @@ export default function PreviewCanvas({
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
             />
             {mode === 'outlines' &&
-              showCorners &&
               cornerSummary &&
               cornerSummary.corners.length > 0 && (
                 <svg
@@ -637,10 +617,10 @@ export default function PreviewCanvas({
                           : c.kind === 'tight'
                             ? '#8b5cf6'
                             : '#2563eb';
-                    const r = isSelected
-                      ? Math.max(4, 6 / Math.sqrt(scale))
-                      : Math.max(2.5, 4 / Math.sqrt(scale));
-                    const strokeW = Math.max(1, 1.8 / Math.sqrt(scale));
+                    const sz = isSelected
+                      ? Math.max(5.5, 8 / Math.sqrt(scale))
+                      : Math.max(3.5, 5.2 / Math.sqrt(scale));
+                    const strokeW = Math.max(1.2, 2.2 / Math.sqrt(scale));
 
                     return (
                       <g
@@ -660,43 +640,98 @@ export default function PreviewCanvas({
                                 ? `Tight Curve (R ${c.radiusPx}px)`
                                 : `Wide Curve (R ${c.radiusPx}px)`}
                         </title>
+                        <circle
+                          cx={c.x}
+                          cy={c.y}
+                          r={sz * 1.45}
+                          fill="transparent"
+                        />
                         {isSelected && (
                           <circle
                             cx={c.x}
                             cy={c.y}
-                            r={r * 1.9}
-                            fill="none"
+                            r={sz * 1.65}
+                            fill="rgba(248, 223, 136, 0.35)"
                             stroke="#101828"
-                            strokeWidth={strokeW * 1.4}
+                            strokeWidth={strokeW * 0.9}
                           />
                         )}
-                        {c.kind === 'sharp' ? (
-                          <polygon
-                            points={`${c.x},${c.y - r * 1.25} ${c.x + r * 1.25},${c.y} ${c.x},${c.y + r * 1.25} ${c.x - r * 1.25},${c.y}`}
-                            fill={color}
-                            stroke="#101828"
-                            strokeWidth={strokeW}
-                          />
-                        ) : c.kind === 'right' ? (
-                          <rect
-                            x={c.x - r}
-                            y={c.y - r}
-                            width={r * 2}
-                            height={r * 2}
-                            rx={r * 0.2}
-                            fill={color}
-                            stroke="#101828"
-                            strokeWidth={strokeW}
-                          />
+                        {c.kind === 'right' ? (
+                          /* L-shape for 90° right-angle */
+                          <>
+                            <polyline
+                              points={`${c.x - sz * 0.7},${c.y - sz * 0.9} ${c.x - sz * 0.7},${c.y + sz * 0.7} ${c.x + sz * 0.9},${c.y + sz * 0.7}`}
+                              fill="none"
+                              stroke="#101828"
+                              strokeWidth={strokeW * 1.8}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <polyline
+                              points={`${c.x - sz * 0.7},${c.y - sz * 0.9} ${c.x - sz * 0.7},${c.y + sz * 0.7} ${c.x + sz * 0.9},${c.y + sz * 0.7}`}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </>
+                        ) : c.kind === 'sharp' ? (
+                          /* V-shape for pointed corners */
+                          <>
+                            <polyline
+                              points={`${c.x - sz * 0.85},${c.y - sz * 0.65} ${c.x},${c.y + sz * 0.85} ${c.x + sz * 0.85},${c.y - sz * 0.65}`}
+                              fill="none"
+                              stroke="#101828"
+                              strokeWidth={strokeW * 1.8}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <polyline
+                              points={`${c.x - sz * 0.85},${c.y - sz * 0.65} ${c.x},${c.y + sz * 0.85} ${c.x + sz * 0.85},${c.y - sz * 0.65}`}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </>
+                        ) : c.kind === 'tight' ? (
+                          /* C-arc for tight curved corners */
+                          <>
+                            <path
+                              d={`M ${c.x + sz * 0.65} ${c.y - sz * 0.75} C ${c.x - sz * 0.75} ${c.y - sz * 0.75} ${c.x - sz * 0.75} ${c.y + sz * 0.75} ${c.x + sz * 0.65} ${c.y + sz * 0.75}`}
+                              fill="none"
+                              stroke="#101828"
+                              strokeWidth={strokeW * 1.8}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={`M ${c.x + sz * 0.65} ${c.y - sz * 0.75} C ${c.x - sz * 0.75} ${c.y - sz * 0.75} ${c.x - sz * 0.75} ${c.y + sz * 0.75} ${c.x + sz * 0.65} ${c.y + sz * 0.75}`}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                            />
+                          </>
                         ) : (
-                          <circle
-                            cx={c.x}
-                            cy={c.y}
-                            r={r}
-                            fill={color}
-                            stroke="#101828"
-                            strokeWidth={strokeW}
-                          />
+                          /* Wide U-arc for smooth wide curves */
+                          <>
+                            <path
+                              d={`M ${c.x - sz * 0.9} ${c.y + sz * 0.55} Q ${c.x} ${c.y - sz * 0.95} ${c.x + sz * 0.9} ${c.y + sz * 0.55}`}
+                              fill="none"
+                              stroke="#101828"
+                              strokeWidth={strokeW * 1.8}
+                              strokeLinecap="round"
+                            />
+                            <path
+                              d={`M ${c.x - sz * 0.9} ${c.y + sz * 0.55} Q ${c.x} ${c.y - sz * 0.95} ${c.x + sz * 0.9} ${c.y + sz * 0.55}`}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                            />
+                          </>
                         )}
                       </g>
                     );

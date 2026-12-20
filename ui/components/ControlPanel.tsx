@@ -120,33 +120,7 @@ export default function ControlPanel({
           gap: '10px',
         }}
       >
-        {/* Row 1: Reset & Vectorize side by side */}
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr',
-            gap: '8px',
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => onChange({ ...DEFAULT_OPTIONS })}
-            className="btn small ghost"
-            title="Reset tracing settings"
-          >
-            Reset
-          </button>
-          <button
-            type="button"
-            disabled={!hasImage || isConverting}
-            onClick={onConvertNow}
-            className="btn small primary"
-          >
-            {isConverting ? 'Tracing…' : 'Vectorize'}
-          </button>
-        </div>
-
-        {/* Row 2: Sidebar collapse (left) & Auto-update toggle (right) */}
+        {/* Row 1: Sidebar collapse (left) & Reset (right) */}
         <div
           style={{
             display: 'flex',
@@ -171,9 +145,26 @@ export default function ControlPanel({
               </button>
             )}
           </div>
+          <button
+            type="button"
+            onClick={() => onChange({ ...DEFAULT_OPTIONS })}
+            className="btn small ghost"
+            title="Reset tracing settings"
+          >
+            Reset
+          </button>
+        </div>
 
+        {/* Row 2: Auto-update toggle (left) & Vectorize button (right) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
           <label className="toggle-wrap">
-            <span>Auto-update</span>
             <input
               type="checkbox"
               checked={autoConvert}
@@ -183,7 +174,17 @@ export default function ControlPanel({
             <span className={`toggle-switch ${autoConvert ? 'on' : ''}`}>
               <span className="toggle-knob" />
             </span>
+            <span>Auto-update</span>
           </label>
+
+          <button
+            type="button"
+            disabled={!hasImage || isConverting}
+            onClick={onConvertNow}
+            className="btn small primary"
+          >
+            {isConverting ? 'Tracing…' : 'Vectorize'}
+          </button>
         </div>
       </div>
 

@@ -16,7 +16,11 @@ import {
   subscribeEnhanceJobs,
 } from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
-import { CornerKind, detectSvgCorners } from '@/lib/cornerDetector';
+import {
+  CornerKind,
+  applyCornerRadiusToSvg,
+  detectSvgCorners,
+} from '@/lib/cornerDetector';
 import {
   DEFAULT_OPTIONS,
   VISUAL_PRESETS,
@@ -88,9 +92,9 @@ export default function Home() {
   const [viewMode, setViewMode] = useState<ViewportMode>('compare');
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
-  const [showCorners, setShowCorners] = useState<boolean>(false);
   const [cornerFilter, setCornerFilter] = useState<'all' | CornerKind>('all');
   const [selectedCornerId, setSelectedCornerId] = useState<string | null>(null);
+  const [cornerRadius, setCornerRadius] = useState<number>(4);
   const [showEditor, setShowEditor] = useState<boolean>(false);
   const [canvasBg, setCanvasBg] = useState<CanvasBg>('checker');
   const [hasTransparency, setHasTransparency] = useState<boolean | null>(null);
@@ -261,12 +265,23 @@ export default function Home() {
 
   const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
   const cornerSummary = useMemo(
-    () =>
-      viewMode === 'outlines' || showCorners
-        ? detectSvgCorners(svg)
-        : undefined,
-    [svg, viewMode, showCorners]
+    () => (viewMode === 'outlines' ? detectSvgCorners(svg) : undefined),
+    [svg, viewMode]
   );
+
+  const handleApplyCornerRadius = () => {
+    if (!svg || !cornerSummary || cornerSummary.corners.length === 0) return;
+    const targets = selectedCornerId
+      ? cornerSummary.corners.filter((c) => c.id === selectedCornerId)
+      : cornerSummary.corners.filter(
+          (c) => cornerFilter === 'all' || c.kind === cornerFilter
+        );
+    if (targets.length === 0) return;
+    const nextSvg = applyCornerRadiusToSvg(svg, targets, cornerRadius);
+    setSvg(nextSvg);
+    setSelectedCornerId(null);
+    showToast('SVG updated with new corner radius');
+  };
 
   const stats = useMemo(() => {
     if (!svg) return null;
@@ -630,16 +645,14 @@ export default function Home() {
             onUndoBackground={handleUndoBackground}
             onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
             isOutlinesMode={viewMode === 'outlines'}
-            showCorners={showCorners}
-            onToggleCorners={() => {
-              setShowCorners((prev) => !prev);
-              setSelectedCornerId(null);
-            }}
             cornerSummary={cornerSummary}
             cornerFilter={cornerFilter}
             onChangeCornerFilter={setCornerFilter}
             selectedCornerId={selectedCornerId}
             onSelectCorner={setSelectedCornerId}
+            cornerRadius={cornerRadius}
+            onChangeCornerRadius={setCornerRadius}
+            onApplyCornerRadius={handleApplyCornerRadius}
           />
         )}
 
@@ -679,11 +692,6 @@ export default function Home() {
           rightCollapsed={rightCollapsed}
           onToggleLeftCollapse={() => setLeftCollapsed((prev) => !prev)}
           onToggleRightCollapse={() => setRightCollapsed((prev) => !prev)}
-          showCorners={showCorners}
-          onToggleCorners={() => {
-            setShowCorners((prev) => !prev);
-            setSelectedCornerId(null);
-          }}
           cornerSummary={cornerSummary}
           cornerFilter={cornerFilter}
           selectedCornerId={selectedCornerId}

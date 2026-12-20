@@ -433,3 +433,166 @@ export function detectSvgCorners(svgString: string | null): CornerSummary {
 
   return { corners: capped, counts, viewBox };
 }
+
+function fmt(n: number): string {
+  return Number(n.toFixed(2)).toString();
+}
+
+function serializeSubpaths(subpaths: { segs: Seg[]; closed: boolean }[]): string {
+  const parts: string[] = [];
+  for (const sp of subpaths) {
+    if (sp.segs.length === 0) continue;
+    const first = sp.segs[0];
+    const startPt = first.p0;
+    parts.push(`M${fmt(startPt.x)} ${fmt(startPt.y)}`);
+    for (const seg of sp.segs) {
+      if (seg.type === 'L') {
+        parts.push(`L${fmt(seg.p1.x)} ${fmt(seg.p1.y)}`);
+      } else {
+        parts.push(
+          `C${fmt(seg.p1.x)} ${fmt(seg.p1.y)} ${fmt(seg.p2.x)} ${fmt(seg.p2.y)} ${fmt(seg.p3.x)} ${fmt(seg.p3.y)}`
+        );
+      }
+    }
+    if (sp.closed) {
+      parts.push('Z');
+    }
+  }
+  return parts.join('');
+}
+
+function segEndPoint(seg: Seg): Pt {
+  return seg.type === 'L' ? seg.p1 : seg.p3;
+}
+
+function segLength(seg: Seg): number {
+  if (seg.type === 'L') return dist(seg.p0, seg.p1);
+  return dist(seg.p0, seg.p3);
+}
+
+/**
+ * Adjusts corner radius (0 = sharpen curves, >0 = round/fillet vertices)
+ * on the targeted corners in an SVG document and returns the updated SVG string.
+ */
+export function applyCornerRadiusToSvg(
+  svgString: string,
+  targets: DetectedCorner[],
+  radiusPx: number
+): string {
+  if (!svgString || targets.length === 0 || typeof DOMParser === 'undefined') {
+    return svgString;
+  }
+
+  const doc = new DOMParser().parseFromString(svgString, 'image/svg+xml');
+  const svgEl = doc.querySelector('svg');
+  if (!svgEl) return svgString;
+
+  const matchRadiusSq = 2.6 * 2.6;
+  const isNearTarget = (pt: Pt) =>
+    targets.some(
+      (t) => (t.x - pt.x) * (t.x - pt.x) + (t.y - pt.y) * (t.y - pt.y) <= matchRadiusSq
+    );
+
+  const paths = svgEl.querySelectorAll('path');
+  paths.forEach((p) => {
+    const d = p.getAttribute('d');
+    if (!d) return;
+    const subpaths = parsePathSubpaths(d);
+    let modified = false;
+
+    const nextSubpaths = subpaths.map((sp) => {
+      let segs = [...sp.segs];
+      if (segs.length === 0) return sp;
+
+      if (radiusPx <= 0.25) {
+        // Sharpen curved fillets near target corners into crisp lines
+        segs = segs.map((seg) => {
+          if (seg.type !== 'C') return seg;
+          const mid = cubicAt(seg, 0.5);
+          if (isNearTarget(mid)) {
+            modified = true;
+            return { type: 'L', p0: seg.p0, p1: seg.p3 };
+          }
+          return seg;
+        });
+        return { segs, closed: sp.closed };
+      }
+
+      // Round vertices near target corners by inserting a smooth cubic Bézier fillet
+      const outSegs: Seg[] = [];
+      const n = segs.length;
+      const limit = sp.closed ? n : n - 1;
+
+      // Track trimmed start points if previous vertex modified next segment's start
+      const startOverrides = new Map<number, Pt>();
+      const endOverrides = new Map<number, Pt>();
+      const insertedArcs = new Map<number, Seg>();
+
+      for (let i = 0; i < limit; i++) {
+        const s1 = segs[i];
+        const nextIdx = (i + 1) % n;
+        const s2 = segs[nextIdx];
+        const vertex = segEndPoint(s1);
+
+        if (!isNearTarget(vertex)) continue;
+
+        const t1 = segEndTangent(s1);
+        const t2 = segStartTangent(s2);
+        if (!t1 || !t2) continue;
+
+        const dot = Math.max(-1, Math.min(1, t1.x * t2.x + t1.y * t2.y));
+        const angleDeg = (Math.acos(dot) * 180) / Math.PI;
+        if (angleDeg < 16) continue;
+
+        const l1 = segLength(s1);
+        const l2 = segLength(s2);
+        const r = Math.min(radiusPx, l1 * 0.42, l2 * 0.42);
+        if (r < 0.4) continue;
+
+        const a: Pt = { x: vertex.x - t1.x * r, y: vertex.y - t1.y * r };
+        const b: Pt = { x: vertex.x + t2.x * r, y: vertex.y + t2.y * r };
+        const k = 0.55228;
+        const c1: Pt = { x: a.x + (vertex.x - a.x) * k, y: a.y + (vertex.y - a.y) * k };
+        const c2: Pt = { x: b.x + (vertex.x - b.x) * k, y: b.y + (vertex.y - b.y) * k };
+
+        endOverrides.set(i, a);
+        startOverrides.set(nextIdx, b);
+        insertedArcs.set(i, { type: 'C', p0: a, p1: c1, p2: c2, p3: b });
+        modified = true;
+      }
+
+      for (let i = 0; i < n; i++) {
+        const orig = segs[i];
+        const newP0 = startOverrides.get(i) ?? orig.p0;
+        const newEnd = endOverrides.get(i) ?? segEndPoint(orig);
+
+        if (orig.type === 'L') {
+          if (dist(newP0, newEnd) > 0.05) {
+            outSegs.push({ type: 'L', p0: newP0, p1: newEnd });
+          }
+        } else {
+          outSegs.push({
+            type: 'C',
+            p0: newP0,
+            p1: orig.p1,
+            p2: orig.p2,
+            p3: newEnd,
+          });
+        }
+
+        const arc = insertedArcs.get(i);
+        if (arc) {
+          outSegs.push(arc);
+        }
+      }
+
+      return { segs: outSegs, closed: sp.closed };
+    });
+
+    if (modified) {
+      p.setAttribute('d', serializeSubpaths(nextSubpaths));
+    }
+  });
+
+  return new XMLSerializer().serializeToString(svgEl);
+}
