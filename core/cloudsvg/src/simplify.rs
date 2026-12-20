@@ -74,6 +74,11 @@ impl SimplifyCurves {
         }
 
         if closed {
+            // If the entire closed ring has no sharp corners and closely matches
+            // a circle within tolerance, snap it to a symmetric 4-cubic circle.
+            if let Some(circle) = try_fit_circle(&chain, self.tolerance) {
+                return circle;
+            }
             // The re-fit pins run endpoints, so a ring needs a seam. Put it at
             // the sharpest junction (wraparound included): a corner the fit
             // would keep anyway, or the least-smooth anchor when the ring has
@@ -114,7 +119,117 @@ impl SimplifyCurves {
                 _ => out.extend_from_slice(run),
             }
         }
+        snap_straight_lines(&mut out, self.tolerance);
         out
+    }
+}
+
+/// If a closed ring has no sharp corners and all sampled points lie within
+/// `tolerance` (and 4.5% of radius) of a single circle across all 4 quadrants,
+/// return a canonical 4-segment cubic Bezier circle.
+fn try_fit_circle(chain: &[[PointF64; 4]], tolerance: f64) -> Option<Vec<[PointF64; 4]>> {
+    if chain.len() < 4 {
+        return None;
+    }
+    let samples = sample_run(chain, (tolerance * 0.5).clamp(0.5, 2.0));
+    if samples.len() < 12 {
+        return None;
+    }
+
+    let n = samples.len() as f64;
+    let cx = samples.iter().map(|p| p.x).sum::<f64>() / n;
+    let cy = samples.iter().map(|p| p.y).sum::<f64>() / n;
+    let center = PointF64 { x: cx, y: cy };
+
+    let r = samples.iter().map(|p| dist(*p, center)).sum::<f64>() / n;
+    if r < 4.0 {
+        return None;
+    }
+
+    let max_err = tolerance.min(r * 0.045);
+    let mut quad_mask = 0u8;
+    for p in &samples {
+        if (dist(*p, center) - r).abs() > max_err {
+            return None;
+        }
+        let q = ((p.x >= cx) as u8) | (((p.y >= cy) as u8) << 1);
+        quad_mask |= 1 << q;
+    }
+    if quad_mask != 0b1111 {
+        return None;
+    }
+
+    // Standard 4-cubic circle approximation (kappa = 4/3 * (sqrt(2) - 1)).
+    let k = 0.5522847498307936 * r;
+    let top = PointF64 { x: cx, y: cy - r };
+    let right = PointF64 { x: cx + r, y: cy };
+    let bottom = PointF64 { x: cx, y: cy + r };
+    let left = PointF64 { x: cx - r, y: cy };
+
+    Some(vec![
+        [
+            top,
+            PointF64 { x: cx + k, y: cy - r },
+            PointF64 { x: cx + r, y: cy - k },
+            right,
+        ],
+        [
+            right,
+            PointF64 { x: cx + r, y: cy + k },
+            PointF64 { x: cx + k, y: cy + r },
+            bottom,
+        ],
+        [
+            bottom,
+            PointF64 { x: cx - k, y: cy + r },
+            PointF64 { x: cx - r, y: cy + k },
+            left,
+        ],
+        [
+            left,
+            PointF64 { x: cx - r, y: cy - k },
+            PointF64 { x: cx - k, y: cy - r },
+            top,
+        ],
+    ])
+}
+
+/// Snap nearly-collinear cubic segments onto exact straight 1/3–2/3 chords so
+/// straight strokes (whiskers, roofs, window frames) render crisp without wobble.
+fn snap_straight_lines(chain: &mut [[PointF64; 4]], tolerance: f64) {
+    let eps = (tolerance * 0.45).min(0.6);
+    for seg in chain.iter_mut() {
+        let [p0, c1, c2, p3] = *seg;
+        let dx = p3.x - p0.x;
+        let dy = p3.y - p0.y;
+        let len = (dx * dx + dy * dy).sqrt();
+        if len < 2.0 {
+            continue;
+        }
+        let ux = dx / len;
+        let uy = dy / len;
+
+        let perp1 = ((c1.x - p0.x) * uy - (c1.y - p0.y) * ux).abs();
+        let perp2 = ((c2.x - p0.x) * uy - (c2.y - p0.y) * ux).abs();
+        let proj1 = (c1.x - p0.x) * ux + (c1.y - p0.y) * uy;
+        let proj2 = (c2.x - p0.x) * ux + (c2.y - p0.y) * uy;
+
+        if perp1 <= eps
+            && perp2 <= eps
+            && proj1 >= -0.5
+            && proj1 <= len + 0.5
+            && proj2 >= -0.5
+            && proj2 <= len + 0.5
+        {
+            seg[1] = PointF64 {
+                x: p0.x + dx / 3.0,
+                y: p0.y + dy / 3.0,
+            };
+            seg[2] = PointF64 {
+                x: p0.x + (2.0 * dx) / 3.0,
+                y: p0.y + (2.0 * dy) / 3.0,
+            };
+        }
     }
 }
 
