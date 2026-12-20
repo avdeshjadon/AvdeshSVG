@@ -96,6 +96,7 @@ export default function Home() {
   const [viewMode, setViewMode] = useState<ViewportMode>('compare');
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
+  const [showCorners, setShowCorners] = useState<boolean>(true);
   const [cornerFilter, setCornerFilter] = useState<'all' | CornerKind>('all');
   const [selectedCornerId, setSelectedCornerId] = useState<string | null>(null);
   const [cornerRadius, setCornerRadius] = useState<number>(4);
@@ -725,6 +726,8 @@ export default function Home() {
           rightCollapsed={rightCollapsed}
           onToggleLeftCollapse={() => setLeftCollapsed((prev) => !prev)}
           onToggleRightCollapse={() => setRightCollapsed((prev) => !prev)}
+          showCorners={showCorners}
+          onToggleCorners={() => setShowCorners((prev) => !prev)}
           cornerSummary={cornerSummary}
           cornerFilter={cornerFilter}
           selectedCornerId={selectedCornerId}

@@ -40,6 +40,8 @@ interface PreviewCanvasProps {
   rightCollapsed?: boolean;
   onToggleLeftCollapse?: () => void;
   onToggleRightCollapse?: () => void;
+  showCorners?: boolean;
+  onToggleCorners?: () => void;
   cornerSummary?: CornerSummary;
   cornerFilter?: 'all' | CornerKind;
   selectedCornerId?: string | null;
@@ -80,6 +82,8 @@ export default function PreviewCanvas({
   rightCollapsed = false,
   onToggleLeftCollapse,
   onToggleRightCollapse,
+  showCorners = true,
+  onToggleCorners,
   cornerSummary,
   cornerFilter = 'all',
   selectedCornerId = null,
@@ -445,6 +449,21 @@ export default function PreviewCanvas({
               </div>
             ) : originalUrl && hasTransparency !== null ? (
               <div className="bg-action-wrap">
+                {mode === 'outlines' && svg && onToggleCorners && (
+                  <button
+                    type="button"
+                    onClick={onToggleCorners}
+                    className={`bg-action-pill ${showCorners ? 'removed' : ''}`}
+                    style={{
+                      cursor: 'pointer',
+                      background: showCorners ? 'var(--yellow)' : '#fff',
+                      color: 'var(--ink)',
+                    }}
+                    title={showCorners ? 'Hide corners on canvas' : 'Show corners on canvas'}
+                  >
+                    {showCorners ? 'Hide Corners' : 'Show Corners'}
+                  </button>
+                )}
                 {fitMode === 'pixel' && svg && (
                   <>
                     <div className="segmented mini-pill">
@@ -588,6 +607,7 @@ export default function PreviewCanvas({
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
             />
             {mode === 'outlines' &&
+              showCorners &&
               cornerSummary &&
               cornerSummary.corners.length > 0 && (
                 <svg
