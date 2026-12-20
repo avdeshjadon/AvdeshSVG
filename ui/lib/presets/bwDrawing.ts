@@ -13,7 +13,7 @@ export const bwDrawingPreset: VisualPreset = {
     preset: 'bw',
     clustering: 'bw',
     mode: 'spline',
-    filterSpeckle: 3,
+    filterSpeckle: 5,
     cornerThreshold: 55,
     lengthThreshold: 3.5,
     maxIterations: 14,
@@ -21,6 +21,6 @@ export const bwDrawingPreset: VisualPreset = {
     pathPrecision: 3,
     optimize: 1,
     adaptive: false,
-    binaryThreshold: 132,
+    binaryThreshold: 62,
   },
 };

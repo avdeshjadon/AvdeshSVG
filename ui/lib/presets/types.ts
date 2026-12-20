@@ -64,7 +64,7 @@ export const DEFAULT_OPTIONS: Required<
   palette: [],
   maxColors: undefined,
   optimize: 1,
-  binaryThreshold: 128,
+  binaryThreshold: 62,
   adaptive: false,
   adaptiveWindow: 0,
   adaptiveT: 15,
