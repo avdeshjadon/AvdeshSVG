@@ -5,12 +5,48 @@ use crate::ir::{Layer, Paint, RegionMask, Segmentation};
 
 use super::Frontend;
 
-/// Grayscale intensity (0..=255) used by every thresholding method. Matches the
-/// metric `SummedAreaTable::from_color_image` sums, so fixed and adaptive
-/// thresholds agree on what "dark" means.
+/// Grayscale intensity (0..=255) on a white backdrop. Transparent pixels
+/// (`a == 0`, often stored as RGBA `0,0,0,0`) map to `255` (white background)
+/// instead of `0` (black foreground), and semi-transparent anti-aliased edges
+/// blend smoothly onto white.
 #[inline]
 fn intensity(c: Color) -> u32 {
-    (c.r as u32 + c.g as u32 + c.b as u32) / 3
+    if c.a == 255 {
+        (c.r as u32 + c.g as u32 + c.b as u32) / 3
+    } else if c.a == 0 {
+        255
+    } else {
+        let a = c.a as u32;
+        let rgb_sum = c.r as u32 + c.g as u32 + c.b as u32;
+        (rgb_sum * a + 765 * (255 - a)) / 765
+    }
+}
+
+/// Composite an RGBA image onto an opaque white backdrop so `SummedAreaTable`
+/// (which ignores alpha) treats transparent regions as white background.
+fn composite_on_white(img: &ColorImage) -> ColorImage {
+    let mut pixels = img.pixels.clone();
+    for px in pixels.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            px[0] = 255;
+            px[1] = 255;
+            px[2] = 255;
+            px[3] = 255;
+        } else if a < 255 {
+            let a_u = a as u32;
+            let inv = 255 - a_u;
+            px[0] = ((px[0] as u32 * a_u + 255 * inv) / 255) as u8;
+            px[1] = ((px[1] as u32 * a_u + 255 * inv) / 255) as u8;
+            px[2] = ((px[2] as u32 * a_u + 255 * inv) / 255) as u8;
+            px[3] = 255;
+        }
+    }
+    ColorImage {
+        pixels,
+        width: img.width,
+        height: img.height,
+    }
 }
 
 /// How the binary frontend separates foreground (dark) from background pixels.
@@ -86,7 +122,7 @@ impl BinaryFrontend {
         match self.threshold {
             Threshold::Fixed(value) => {
                 let value = value as u32;
-                img.to_binary_image(|c| intensity(c) < value)
+                img.to_binary_image(|c| c.a > 0 && intensity(c) < value)
             }
             Threshold::Adaptive { window, t } => adaptive_bradley_roth(img, window, t),
         }
@@ -100,7 +136,15 @@ impl BinaryFrontend {
 /// percent darker than its neighborhood.
 fn adaptive_bradley_roth(img: &ColorImage, window: u32, t: f64) -> BinaryImage {
     let (w, h) = (img.width, img.height);
-    let sat = SummedAreaTable::from_color_image(img);
+    let has_alpha = img.pixels.chunks_exact(4).any(|px| px[3] < 255);
+    let composited;
+    let src = if has_alpha {
+        composited = composite_on_white(img);
+        &composited
+    } else {
+        img
+    };
+    let sat = SummedAreaTable::from_color_image(src);
 
     // Window: 0 => auto (~1/8 of the shorter side, per the paper), min 1.
     let side = if window == 0 {
@@ -116,12 +160,15 @@ fn adaptive_bradley_roth(img: &ColorImage, window: u32, t: f64) -> BinaryImage {
         let y0 = y.saturating_sub(half);
         let y1 = (y + half).min(h - 1);
         for x in 0..w {
+            if img.get_pixel(x, y).a == 0 {
+                continue;
+            }
             let x0 = x.saturating_sub(half);
             let x1 = (x + half).min(w - 1);
 
             let count = ((x1 - x0 + 1) * (y1 - y0 + 1)) as f64;
             let sum = sat.get_region_sum_x_y_w_h(x0, y0, x1 - x0 + 1, y1 - y0 + 1) as f64;
-            let value = intensity(img.get_pixel(x, y)) as f64;
+            let value = intensity(src.get_pixel(x, y)) as f64;
 
             // value <= mean * factor  ⇔  value * count <= sum * factor
             out.set_pixel(x, y, value * count <= sum * factor);
@@ -162,5 +209,55 @@ impl Frontend for BinaryFrontend {
         }
 
         Ok(seg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_transparent_with_black_box() -> ColorImage {
+        let (w, h) = (8, 8);
+        let mut pixels = vec![0u8; w * h * 4];
+        // Draw a 4x4 black outline box at (2..6, 2..6) on a (0,0,0,0) transparent background.
+        for y in 2..6 {
+            for x in 2..6 {
+                if x == 2 || x == 5 || y == 2 || y == 5 {
+                    let idx = (y * w + x) * 4;
+                    pixels[idx + 3] = 255; // opaque black
+                }
+            }
+        }
+        ColorImage {
+            pixels,
+            width: w,
+            height: h,
+        }
+    }
+
+    #[test]
+    fn fixed_threshold_ignores_transparent_background() {
+        let img = make_transparent_with_black_box();
+        let frontend = BinaryFrontend {
+            threshold: Threshold::Fixed(132),
+            ..Default::default()
+        };
+        let binary = frontend.binarize(&img);
+        assert!(!binary.get_pixel(0, 0), "transparent corner must not be black");
+        assert!(binary.get_pixel(2, 2), "opaque black outline must be foreground");
+        assert!(!binary.get_pixel(3, 3), "transparent interior must not be black");
+    }
+
+    #[test]
+    fn adaptive_threshold_ignores_transparent_background() {
+        let img = make_transparent_with_black_box();
+        let frontend = BinaryFrontend {
+            threshold: Threshold::adaptive(),
+            ..Default::default()
+        };
+        let binary = frontend.binarize(&img);
+        assert!(!binary.get_pixel(0, 0), "transparent corner must not be black");
+        assert!(binary.get_pixel(2, 2), "opaque black outline must be foreground");
+        assert!(!binary.get_pixel(3, 3), "transparent interior must not be black");
     }
 }
