@@ -80,6 +80,8 @@ pub struct SegmentKey {
     binary_adaptive: bool,
     binary_adaptive_window: u32,
     binary_adaptive_t: f64,
+    binary_hybrid: bool,
+    binary_hybrid_max: u8,
     watershed_detail: u32,
 }
 
@@ -132,6 +134,10 @@ pub struct Config {
     pub binary_adaptive_window: u32,
     /// Adaptive sensitivity `t`: percent below the local mean (default 15).
     pub binary_adaptive_t: f64,
+    /// Binary mode: hybrid fixed dark cutoff + bounded adaptive pass.
+    pub binary_hybrid: bool,
+    /// Upper intensity bound for adaptive candidates in hybrid mode (default 120).
+    pub binary_hybrid_max: u8,
     /// Watershed clustering: where to cut the hierarchy. Higher keeps more
     /// regions (each +25.5 roughly doubles the region count); 0 collapses the
     /// image to a single region. Uncapped.
@@ -160,6 +166,8 @@ impl Default for Config {
             binary_adaptive: false,
             binary_adaptive_window: 0,
             binary_adaptive_t: 15.0,
+            binary_hybrid: false,
+            binary_hybrid_max: 120,
             watershed_detail: 128,
         }
     }
@@ -205,7 +213,14 @@ impl Config {
                 good_min_area: self.speckle_area(),
             }),
             Clustering::Binary => {
-                let threshold = if self.binary_adaptive {
+                let threshold = if self.binary_hybrid {
+                    Threshold::Hybrid {
+                        fixed_cutoff: self.binary_threshold,
+                        max_intensity: self.binary_hybrid_max,
+                        window: self.binary_adaptive_window,
+                        t: self.binary_adaptive_t,
+                    }
+                } else if self.binary_adaptive {
                     Threshold::Adaptive {
                         window: self.binary_adaptive_window,
                         t: self.binary_adaptive_t,
@@ -323,6 +338,8 @@ impl Config {
             binary_adaptive: self.binary_adaptive,
             binary_adaptive_window: self.binary_adaptive_window,
             binary_adaptive_t: self.binary_adaptive_t,
+            binary_hybrid: self.binary_hybrid,
+            binary_hybrid_max: self.binary_hybrid_max,
             watershed_detail: self.watershed_detail,
         }
     }

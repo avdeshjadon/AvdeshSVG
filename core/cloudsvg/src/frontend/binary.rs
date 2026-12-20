@@ -67,6 +67,20 @@ pub enum Threshold {
         /// Sensitivity, as a percentage below the local mean (paper default 15).
         t: f64,
     },
+    /// Hybrid ink + local-edge thresholding: combines a strict global dark
+    /// cutoff (`fixed_cutoff`) for solid dark fills/outer boundaries with a
+    /// bounded Bradley–Roth adaptive pass (`window`, `t`, `max_intensity`) for
+    /// clean interior linework on shaded illustrations.
+    Hybrid {
+        /// Pixels darker than this are always foreground (prevents hollowing).
+        fixed_cutoff: u8,
+        /// Upper intensity bound for adaptive strokes (ignores light shading).
+        max_intensity: u8,
+        /// Adaptive window side length in pixels (`0` = auto).
+        window: u32,
+        /// Adaptive sensitivity `t` (% below local mean).
+        t: f64,
+    },
 }
 
 impl Threshold {
@@ -124,17 +138,30 @@ impl BinaryFrontend {
                 let value = value as u32;
                 img.to_binary_image(|c| c.a > 0 && intensity(c) < value)
             }
-            Threshold::Adaptive { window, t } => adaptive_bradley_roth(img, window, t),
+            Threshold::Adaptive { window, t } => adaptive_bradley_roth(img, window, t, 0, 255),
+            Threshold::Hybrid {
+                fixed_cutoff,
+                max_intensity,
+                window,
+                t,
+            } => adaptive_bradley_roth(img, window, t, fixed_cutoff, max_intensity),
         }
     }
 }
 
 /// Bradley–Roth adaptive thresholding via a summed-area table.
 ///
-/// For each pixel, compare its intensity to the mean of a surrounding window:
-/// it is foreground when `value <= mean * (1 - t/100)`, i.e. more than `t`
-/// percent darker than its neighborhood.
-fn adaptive_bradley_roth(img: &ColorImage, window: u32, t: f64) -> BinaryImage {
+/// When `fixed_cutoff > 0`, any opaque pixel darker than `fixed_cutoff` is
+/// unconditionally foreground (preventing thick dark regions from hollowing
+/// out), and adaptive candidates are capped at `max_intensity` (ignoring light
+/// colored shading).
+fn adaptive_bradley_roth(
+    img: &ColorImage,
+    window: u32,
+    t: f64,
+    fixed_cutoff: u8,
+    max_intensity: u8,
+) -> BinaryImage {
     let (w, h) = (img.width, img.height);
     let has_alpha = img.pixels.chunks_exact(4).any(|px| px[3] < 255);
     let composited;
@@ -163,12 +190,21 @@ fn adaptive_bradley_roth(img: &ColorImage, window: u32, t: f64) -> BinaryImage {
             if img.get_pixel(x, y).a == 0 {
                 continue;
             }
+            let value_u = intensity(src.get_pixel(x, y));
+            if fixed_cutoff > 0 && value_u < fixed_cutoff as u32 {
+                out.set_pixel(x, y, true);
+                continue;
+            }
+            if max_intensity < 255 && value_u >= max_intensity as u32 {
+                continue;
+            }
+
             let x0 = x.saturating_sub(half);
             let x1 = (x + half).min(w - 1);
 
             let count = ((x1 - x0 + 1) * (y1 - y0 + 1)) as f64;
             let sum = sat.get_region_sum_x_y_w_h(x0, y0, x1 - x0 + 1, y1 - y0 + 1) as f64;
-            let value = intensity(src.get_pixel(x, y)) as f64;
+            let value = value_u as f64;
 
             // value <= mean * factor  ⇔  value * count <= sum * factor
             out.set_pixel(x, y, value * count <= sum * factor);

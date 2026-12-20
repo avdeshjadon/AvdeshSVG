@@ -108,6 +108,7 @@ export default function Home() {
   const [activePreset, setActivePreset] = useState<VisualPresetId | null>(null);
   const [autoConvert, setAutoConvert] = useState<boolean>(true);
   const [svg, setSvg] = useState<string | null>(null);
+  const [bestOutlineSvg, setBestOutlineSvg] = useState<string | null>(null);
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -220,6 +221,47 @@ export default function Home() {
   );
 
   useEffect(() => {
+    setBestOutlineSvg(null);
+  }, [imageBytes]);
+
+  useEffect(() => {
+    if (viewMode !== 'best-outline' || !imageBytes || bestOutlineSvg) return;
+    let cancelled = false;
+    setIsConverting(true);
+    vectorizeBytes(imageBytes, {
+      preset: 'bw',
+      clustering: 'bw',
+      mode: 'spline',
+      filterSpeckle: 5,
+      cornerThreshold: 55,
+      lengthThreshold: 3.5,
+      maxIterations: 16,
+      spliceThreshold: 40,
+      simplify: 1.4,
+      pathPrecision: 3,
+      optimize: 1,
+      hybrid: true,
+      hybridMax: 120,
+      binaryThreshold: 58,
+      adaptiveWindow: 19,
+      adaptiveT: 15,
+    })
+      .then((res) => {
+        if (!cancelled) setBestOutlineSvg(res);
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!cancelled && msg !== 'CANCELLED') showToast(msg, true);
+      })
+      .finally(() => {
+        if (!cancelled) setIsConverting(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode, imageBytes, bestOutlineSvg, showToast]);
+
+  useEffect(() => {
     if (!imageBytes || !autoConvert) return;
     // Short 50ms debounce keeps slider drags smooth while feeling instant on clicks.
     const timer = setTimeout(() => {
@@ -270,10 +312,15 @@ export default function Home() {
     };
   }, [activeImageHash, enhanceJob.status, enhanceUpscale, enhanceDeblur, originalUrl, showToast]);
 
-  const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
+  const displayedSvg = viewMode === 'best-outline' ? bestOutlineSvg : svg;
+
+  const svgInfo = useMemo(() => extractSvgInfo(displayedSvg), [displayedSvg]);
   const cornerSummary = useMemo(
-    () => (viewMode === 'outlines' ? detectSvgCorners(svg) : undefined),
-    [svg, viewMode]
+    () =>
+      viewMode === 'outlines' || viewMode === 'best-outline'
+        ? detectSvgCorners(displayedSvg)
+        : undefined,
+    [displayedSvg, viewMode]
   );
 
   const handleApplyCornerRadius = () => {
@@ -577,6 +624,7 @@ export default function Home() {
             {(
               [
                 { id: 'compare', label: 'Compare' },
+                { id: 'best-outline', label: 'Best Outline' },
                 { id: 'vector', label: 'Vector' },
                 { id: 'outlines', label: 'Outlines' },
               ] as { id: ViewportMode; label: string }[]
@@ -678,7 +726,7 @@ export default function Home() {
             onRemoveBackground={handleRemoveBackground}
             onUndoBackground={handleUndoBackground}
             onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
-            isOutlinesMode={viewMode === 'outlines'}
+            isOutlinesMode={viewMode === 'outlines' || viewMode === 'best-outline'}
             cornerSummary={cornerSummary}
             cornerFilter={cornerFilter}
             onChangeCornerFilter={setCornerFilter}
@@ -704,7 +752,7 @@ export default function Home() {
           onDownloadEnhanced={handleDownloadEnhanced}
           hasEnhanced={Boolean(activeEnhancedUrl)}
           imageSize={imageSize}
-          svg={svg}
+          svg={displayedSvg}
           mode={viewMode}
           fitMode={options.mode ?? 'spline'}
           highlightPixels={highlightPixels}

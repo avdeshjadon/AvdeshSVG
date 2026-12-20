@@ -40,6 +40,10 @@ struct Options {
     adaptive_window: Option<u32>,
     /// Adaptive sensitivity: percent below the local mean (default 15).
     adaptive_t: Option<f64>,
+    /// Binary mode: hybrid fixed dark cutoff + bounded adaptive pass.
+    hybrid: Option<bool>,
+    /// Upper intensity bound for adaptive candidates in hybrid mode (default 120).
+    hybrid_max: Option<u8>,
     /// Watershed clustering: hierarchy cut level (default 128; higher = more
     /// regions, uncapped).
     watershed_detail: Option<u32>,
@@ -143,6 +147,12 @@ fn config_from(options: JsValue) -> Result<(Config, bool, u8, f32), JsValue> {
     }
     if let Some(v) = opts.adaptive_t {
         config.binary_adaptive_t = v;
+    }
+    if let Some(v) = opts.hybrid {
+        config.binary_hybrid = v;
+    }
+    if let Some(v) = opts.hybrid_max {
+        config.binary_hybrid_max = v;
     }
     if let Some(v) = opts.watershed_detail {
         config.watershed_detail = v;

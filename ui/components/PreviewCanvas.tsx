@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FitMode } from '@/lib/cloudsvg';
 import { CornerKind, CornerSummary } from '@/lib/cornerDetector';
 
-export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
+export type ViewportMode = 'compare' | 'best-outline' | 'vector' | 'outlines' | 'enhance';
 
 interface PreviewCanvasProps {
   originalUrl: string | null;
@@ -312,7 +312,9 @@ export default function PreviewCanvas({
         ? 'Vector'
         : mode === 'enhance'
           ? 'Before / After'
-          : 'Outlines';
+          : mode === 'best-outline'
+            ? 'Best Outline'
+            : 'Outlines';
 
   const activeStreamProgress = svg ? streamProgress : null;
 
@@ -334,7 +336,7 @@ export default function PreviewCanvas({
       <div
         ref={viewportRef}
         className={`viewport ${isDraggingStage ? 'dragging' : ''}`}
-        data-mode={mode}
+        data-mode={mode === 'best-outline' ? 'outlines' : mode}
         data-bg={canvasBg}
         style={{ '--split': `${split}%` } as React.CSSProperties}
         onWheel={handleWheel}
@@ -450,7 +452,7 @@ export default function PreviewCanvas({
               </div>
             ) : originalUrl && hasTransparency !== null ? (
               <div className="bg-action-wrap">
-                {mode === 'outlines' && svg && (
+                {(mode === 'outlines' || mode === 'best-outline') && svg && (
                   <button
                     type="button"
                     onClick={() => setShowOutlines((prev) => !prev)}
@@ -465,7 +467,7 @@ export default function PreviewCanvas({
                     {showOutlines ? 'Hide Outlines' : 'Show Outlines'}
                   </button>
                 )}
-                {mode === 'outlines' && svg && onToggleCorners && (
+                {(mode === 'outlines' || mode === 'best-outline') && svg && onToggleCorners && (
                   <button
                     type="button"
                     onClick={onToggleCorners}
@@ -622,12 +624,12 @@ export default function PreviewCanvas({
                 fitMode === 'pixel' && !highlightPixels ? 'crisp' : ''
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
               style={
-                mode === 'outlines' && !showOutlines
+                (mode === 'outlines' || mode === 'best-outline') && !showOutlines
                   ? { display: 'none' }
                   : undefined
               }
             />
-            {mode === 'outlines' &&
+            {(mode === 'outlines' || mode === 'best-outline') &&
               showCorners &&
               cornerSummary &&
               cornerSummary.corners.length > 0 && (

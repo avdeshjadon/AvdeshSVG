@@ -34,6 +34,8 @@ export interface VTracerOptions {
   adaptive?: boolean;
   adaptiveWindow?: number;
   adaptiveT?: number;
+  hybrid?: boolean;
+  hybridMax?: number;
   watershedDetail?: number;
   seamFix?: boolean;
   upscale?: 1 | 2 | 4 | 8;
@@ -68,6 +70,8 @@ export const DEFAULT_OPTIONS: Required<
   adaptive: false,
   adaptiveWindow: 0,
   adaptiveT: 15,
+  hybrid: false,
+  hybridMax: 120,
   watershedDetail: 128,
   seamFix: true,
   upscale: 1,
