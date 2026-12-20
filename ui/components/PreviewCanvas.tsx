@@ -94,6 +94,7 @@ export default function PreviewCanvas({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [split, setSplit] = useState(50);
+  const [showOutlines, setShowOutlines] = useState(true);
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isDraggingStage, setIsDraggingStage] = useState(false);
@@ -449,6 +450,21 @@ export default function PreviewCanvas({
               </div>
             ) : originalUrl && hasTransparency !== null ? (
               <div className="bg-action-wrap">
+                {mode === 'outlines' && svg && (
+                  <button
+                    type="button"
+                    onClick={() => setShowOutlines((prev) => !prev)}
+                    className={`bg-action-pill ${showOutlines ? 'removed' : ''}`}
+                    style={{
+                      cursor: 'pointer',
+                      background: showOutlines ? 'var(--yellow)' : '#fff',
+                      color: 'var(--ink)',
+                    }}
+                    title={showOutlines ? 'Hide outlines on canvas' : 'Show outlines on canvas'}
+                  >
+                    {showOutlines ? 'Hide Outlines' : 'Show Outlines'}
+                  </button>
+                )}
                 {mode === 'outlines' && svg && onToggleCorners && (
                   <button
                     type="button"
@@ -605,6 +621,11 @@ export default function PreviewCanvas({
               className={`svg-layer ${
                 fitMode === 'pixel' && !highlightPixels ? 'crisp' : ''
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
+              style={
+                mode === 'outlines' && !showOutlines
+                  ? { display: 'none' }
+                  : undefined
+              }
             />
             {mode === 'outlines' &&
               showCorners &&
