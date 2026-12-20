@@ -76,7 +76,7 @@ export default function Home() {
   const enhanceJob = useSyncExternalStore<EnhanceJobState>(
     subscribeEnhanceJobs,
     () => getEnhanceJobState(activeImageHash),
-    () => ({ status: 'idle', progress: 0 })
+    () => getEnhanceJobState(null)
   );
   const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
   const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
