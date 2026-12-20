@@ -28,6 +28,7 @@ import {
   VTracerOptions,
   VisualPresetId,
   cancelActiveTrace,
+  vectorizeBackgroundBytes,
   vectorizeBytes,
 } from '@/lib/cloudsvg';
 
@@ -298,10 +299,10 @@ export default function Home() {
     setOutlineIsNeural(false);
   }, [imageBytes]);
 
-  // Pre-compute clean Outlines in the background so switching between
-  // Compare, Vector, and Outlines is instant without UI lag.
+  // Pre-compute clean Outlines in a separate background worker AFTER the main
+  // SVG is ready, so Compare/Vector rendering on upload is never cancelled.
   useEffect(() => {
-    if (!imageBytes) return;
+    if (!imageBytes || !svg) return;
     const useNeural = Boolean(activeImageHash && enhanceJob.status === 'done');
     if (outlineSvg && (!useNeural || outlineIsNeural)) return;
 
@@ -319,7 +320,7 @@ export default function Home() {
           }
         }
         if (cancelled) return;
-        const res = await vectorizeBytes(targetBytes, {
+        const res = await vectorizeBackgroundBytes(targetBytes, {
           preset: 'bw',
           clustering: 'bw',
           mode: 'spline',
@@ -352,7 +353,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [imageBytes, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, viewMode, showToast]);
+  }, [imageBytes, svg, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, viewMode, showToast]);
 
   useEffect(() => {
     if (!imageBytes || !autoConvert) return;
