@@ -10,6 +10,11 @@ use super::Frontend;
 /// instead of `0` (black foreground), and semi-transparent anti-aliased edges
 /// blend smoothly onto white.
 #[inline]
+fn chroma(c: Color) -> u8 {
+    c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b)
+}
+
+#[inline]
 fn intensity(c: Color) -> u32 {
     if c.a == 255 {
         (c.r as u32 + c.g as u32 + c.b as u32) / 3
@@ -190,12 +195,15 @@ fn adaptive_bradley_roth(
             if img.get_pixel(x, y).a == 0 {
                 continue;
             }
-            let value_u = intensity(src.get_pixel(x, y));
-            if fixed_cutoff > 0 && value_u < fixed_cutoff as u32 {
+            let px = src.get_pixel(x, y);
+            let value_u = intensity(px);
+            if fixed_cutoff > 0
+                && (value_u < 35 || (value_u < fixed_cutoff as u32 && chroma(px) <= 65))
+            {
                 out.set_pixel(x, y, true);
                 continue;
             }
-            if max_intensity < 255 && value_u >= max_intensity as u32 {
+            if max_intensity < 255 && (value_u >= max_intensity as u32 || chroma(px) > 50) {
                 continue;
             }
 

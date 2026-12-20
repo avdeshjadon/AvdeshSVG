@@ -1,3 +1,4 @@
+
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -108,7 +109,8 @@ export default function Home() {
   const [activePreset, setActivePreset] = useState<VisualPresetId | null>(null);
   const [autoConvert, setAutoConvert] = useState<boolean>(true);
   const [svg, setSvg] = useState<string | null>(null);
-  const [bestOutlineSvg, setBestOutlineSvg] = useState<string | null>(null);
+  const [outlineSvg, setOutlineSvg] = useState<string | null>(null);
+  const [outlineIsNeural, setOutlineIsNeural] = useState<boolean>(false);
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
@@ -221,45 +223,64 @@ export default function Home() {
   );
 
   useEffect(() => {
-    setBestOutlineSvg(null);
+    setOutlineSvg(null);
+    setOutlineIsNeural(false);
   }, [imageBytes]);
 
   useEffect(() => {
-    if (viewMode !== 'best-outline' || !imageBytes || bestOutlineSvg) return;
+    if (viewMode !== 'outlines' || !imageBytes) return;
+    const useNeural = Boolean(activeImageHash && enhanceJob.status === 'done');
+    if (outlineSvg && (!useNeural || outlineIsNeural)) return;
+
     let cancelled = false;
     setIsConverting(true);
-    vectorizeBytes(imageBytes, {
-      preset: 'bw',
-      clustering: 'bw',
-      mode: 'spline',
-      filterSpeckle: 5,
-      cornerThreshold: 55,
-      lengthThreshold: 3.5,
-      maxIterations: 16,
-      spliceThreshold: 40,
-      simplify: 1.4,
-      pathPrecision: 3,
-      optimize: 1,
-      hybrid: true,
-      hybridMax: 120,
-      binaryThreshold: 58,
-      adaptiveWindow: 19,
-      adaptiveT: 15,
-    })
-      .then((res) => {
-        if (!cancelled) setBestOutlineSvg(res);
-      })
-      .catch((err) => {
+    (async () => {
+      try {
+        let targetBytes = imageBytes;
+        let is4x = false;
+        if (useNeural && activeImageHash) {
+          const enhanced = await renderEnhancedFromCache(activeImageHash, 4, 0.4);
+          if (enhanced) {
+            URL.revokeObjectURL(enhanced.url);
+            targetBytes = enhanced.bytes;
+            is4x = true;
+          }
+        }
+        if (cancelled) return;
+        const res = await vectorizeBytes(targetBytes, {
+          preset: 'bw',
+          clustering: 'bw',
+          mode: 'spline',
+          filterSpeckle: is4x ? 14 : 3,
+          cornerThreshold: 55,
+          lengthThreshold: is4x ? 7.0 : 3.5,
+          maxIterations: 16,
+          spliceThreshold: 40,
+          simplify: is4x ? 3.2 : 1.4,
+          pathPrecision: 3,
+          optimize: 1,
+          hybrid: true,
+          hybridMax: 165,
+          binaryThreshold: 62,
+          adaptiveWindow: is4x ? 65 : 19,
+          adaptiveT: 15,
+        });
+        if (!cancelled) {
+          setOutlineSvg(res);
+          setOutlineIsNeural(is4x);
+        }
+      } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (!cancelled && msg !== 'CANCELLED') showToast(msg, true);
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setIsConverting(false);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [viewMode, imageBytes, bestOutlineSvg, showToast]);
+  }, [viewMode, imageBytes, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, showToast]);
 
   useEffect(() => {
     if (!imageBytes || !autoConvert) return;
@@ -312,27 +333,29 @@ export default function Home() {
     };
   }, [activeImageHash, enhanceJob.status, enhanceUpscale, enhanceDeblur, originalUrl, showToast]);
 
-  const displayedSvg = viewMode === 'best-outline' ? bestOutlineSvg : svg;
+  const displayedSvg = viewMode === 'outlines' ? outlineSvg : svg;
 
   const svgInfo = useMemo(() => extractSvgInfo(displayedSvg), [displayedSvg]);
   const cornerSummary = useMemo(
-    () =>
-      viewMode === 'outlines' || viewMode === 'best-outline'
-        ? detectSvgCorners(displayedSvg)
-        : undefined,
+    () => (viewMode === 'outlines' ? detectSvgCorners(displayedSvg) : undefined),
     [displayedSvg, viewMode]
   );
 
   const handleApplyCornerRadius = () => {
-    if (!svg || !cornerSummary || cornerSummary.corners.length === 0) return;
+    const baseSvg = viewMode === 'outlines' ? outlineSvg : svg;
+    if (!baseSvg || !cornerSummary || cornerSummary.corners.length === 0) return;
     const targets = selectedCornerId
       ? cornerSummary.corners.filter((c) => c.id === selectedCornerId)
       : cornerSummary.corners.filter(
           (c) => cornerFilter === 'all' || c.kind === cornerFilter
         );
     if (targets.length === 0) return;
-    const nextSvg = applyCornerRadiusToSvg(svg, targets, cornerRadius);
-    setSvg(nextSvg);
+    const nextSvg = applyCornerRadiusToSvg(baseSvg, targets, cornerRadius);
+    if (viewMode === 'outlines') {
+      setOutlineSvg(nextSvg);
+    } else {
+      setSvg(nextSvg);
+    }
     setSelectedCornerId(null);
     showToast('SVG updated with new corner radius');
   };
@@ -624,7 +647,6 @@ export default function Home() {
             {(
               [
                 { id: 'compare', label: 'Compare' },
-                { id: 'best-outline', label: 'Best Outline' },
                 { id: 'vector', label: 'Vector' },
                 { id: 'outlines', label: 'Outlines' },
               ] as { id: ViewportMode; label: string }[]
@@ -726,7 +748,7 @@ export default function Home() {
             onRemoveBackground={handleRemoveBackground}
             onUndoBackground={handleUndoBackground}
             onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
-            isOutlinesMode={viewMode === 'outlines' || viewMode === 'best-outline'}
+            isOutlinesMode={viewMode === 'outlines'}
             cornerSummary={cornerSummary}
             cornerFilter={cornerFilter}
             onChangeCornerFilter={setCornerFilter}
