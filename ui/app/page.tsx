@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import AiToolsPanel, { ImageSizeMeta } from '@/components/AiToolsPanel';
+import BulkUploadPanel, { BulkItem } from '@/components/BulkUploadPanel';
 import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
@@ -31,6 +32,7 @@ import {
   vectorizeBackgroundBytes,
   vectorizeBytes,
 } from '@/lib/cloudsvg';
+import { createZipBlob } from '@/lib/zip';
 
 export interface ColorStat {
   color: string;
@@ -124,12 +126,16 @@ export default function Home() {
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
+  const [bulkOpen, setBulkOpen] = useState<boolean>(false);
+  const [bulkItems, setBulkItems] = useState<BulkItem[]>([]);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(
     null
   );
 
   const runCounter = useRef(0);
   const lastUndoPushRef = useRef<number>(0);
+  const bulkInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkRunRef = useRef(0);
 
   const pushUndoSnapshot = useCallback(
     (coalesce = false) => {
@@ -642,6 +648,94 @@ export default function Home() {
     }
   };
 
+  const handleBulkFiles = useCallback(
+    async (fileList: FileList | null) => {
+      if (!fileList || fileList.length === 0) return;
+      const files = Array.from(fileList).filter((f) =>
+        f.type.startsWith('image/')
+      );
+      if (files.length === 0) {
+        showToast('Please select image files for Bulk Upload', true);
+        return;
+      }
+
+      const runId = ++bulkRunRef.current;
+      const initial: BulkItem[] = files.map((file, idx) => ({
+        id: `${runId}-${idx}-${file.name}`,
+        name: file.name.replace(/\.[^.]+$/, '') || `image-${idx + 1}`,
+        status: 'queued',
+        svg: null,
+      }));
+
+      setBulkItems((prev) =>
+        bulkOpen && prev.length > 0 ? [...prev, ...initial] : initial
+      );
+      setBulkOpen(true);
+
+      for (let i = 0; i < files.length; i++) {
+        if (bulkRunRef.current !== runId) return;
+        const itemId = initial[i].id;
+        setBulkItems((prev) =>
+          prev.map((it) =>
+            it.id === itemId ? { ...it, status: 'converting' } : it
+          )
+        );
+        try {
+          const buf = new Uint8Array(await files[i].arrayBuffer());
+          const svgOut = await vectorizeBackgroundBytes(buf, DEFAULT_OPTIONS);
+          if (bulkRunRef.current !== runId) return;
+          const pathCount = (svgOut.match(/<(path|rect|circle|ellipse|polygon|polyline)\b/g) || []).length;
+          setBulkItems((prev) =>
+            prev.map((it) =>
+              it.id === itemId
+                ? { ...it, status: 'done', svg: svgOut, pathCount }
+                : it
+            )
+          );
+          // Small yield so cards visibly populate one by one
+          await new Promise((r) => setTimeout(r, 60));
+        } catch (err) {
+          if (bulkRunRef.current !== runId) return;
+          const msg = err instanceof Error ? err.message : String(err);
+          setBulkItems((prev) =>
+            prev.map((it) =>
+              it.id === itemId ? { ...it, status: 'error', error: msg } : it
+            )
+          );
+        }
+      }
+    },
+    [bulkOpen, showToast]
+  );
+
+  const handleBulkDownloadAll = useCallback(() => {
+    const ready = bulkItems.filter((it) => it.status === 'done' && it.svg);
+    if (ready.length === 0) return;
+
+    const usedNames = new Map<string, number>();
+    const entries = ready.map((it) => {
+      const base = it.name || 'vector';
+      const count = usedNames.get(base) ?? 0;
+      usedNames.set(base, count + 1);
+      const fileName = count === 0 ? `${base}.svg` : `${base}-${count + 1}.svg`;
+      return { name: fileName, content: it.svg! };
+    });
+
+    const zipBlob = createZipBlob(entries);
+    const url = URL.createObjectURL(zipBlob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'cloudsvg-bulk.zip';
+    a.click();
+    URL.revokeObjectURL(url);
+  }, [bulkItems]);
+
+  const handleCloseBulk = useCallback(() => {
+    bulkRunRef.current += 1;
+    setBulkOpen(false);
+    setBulkItems([]);
+  }, []);
+
   const enhanceActive = enhanceUpscale > 1;
   const activeEnhancedUrl = enhanceActive ? enhancedUrl : null;
   const isEnhancingNow =
@@ -767,6 +861,15 @@ export default function Home() {
             className="btn ghost"
           >
             Open Image
+          </button>
+
+          <button
+            type="button"
+            onClick={() => bulkInputRef.current?.click()}
+            className="btn ghost"
+            title="Upload multiple images and convert to SVGs in bulk"
+          >
+            Bulk Upload
           </button>
 
           <button
@@ -913,6 +1016,27 @@ export default function Home() {
             />
           </main>
         </>
+      )}
+
+      <input
+        ref={bulkInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          handleBulkFiles(e.target.files);
+          e.target.value = '';
+        }}
+      />
+
+      {bulkOpen && (
+        <BulkUploadPanel
+          items={bulkItems}
+          onAddMore={() => bulkInputRef.current?.click()}
+          onDownloadAll={handleBulkDownloadAll}
+          onClose={handleCloseBulk}
+        />
       )}
 
       {toast && (
