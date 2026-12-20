@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export interface BulkItem {
   id: string;
@@ -9,6 +9,82 @@ export interface BulkItem {
   svg: string | null;
   pathCount?: number;
   error?: string;
+}
+
+function BulkSvgPreview({ svg }: { svg: string }) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const container = hostRef.current;
+    if (!container) return;
+
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(svg, 'image/svg+xml');
+    const parsedSvg = doc.querySelector('svg');
+    if (!parsedSvg) {
+      container.innerHTML = '';
+      return;
+    }
+
+    const svgW = parseFloat(parsedSvg.getAttribute('width') ?? '') || 512;
+    const svgH = parseFloat(parsedSvg.getAttribute('height') ?? '') || 512;
+    if (!parsedSvg.hasAttribute('viewBox')) {
+      parsedSvg.setAttribute('viewBox', `0 0 ${svgW} ${svgH}`);
+    }
+    parsedSvg.setAttribute('width', '100%');
+    parsedSvg.setAttribute('height', '100%');
+    parsedSvg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
+    const children = Array.from(parsedSvg.children);
+    const total = children.length;
+
+    parsedSvg.innerHTML = '';
+    container.innerHTML = '';
+    container.appendChild(document.importNode(parsedSvg, false));
+    const liveSvg = container.firstElementChild as SVGSVGElement | null;
+    if (!liveSvg || total === 0) return;
+
+    const smallCount = total <= 36;
+    const batchSize = smallCount ? 1 : Math.max(1, Math.ceil(total / 34));
+    const stepDelayMs = smallCount
+      ? Math.min(40, Math.max(16, Math.floor(680 / total)))
+      : 0;
+
+    let index = 0;
+    let rafId = 0;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+
+    const step = () => {
+      if (cancelled) return;
+      const frag = document.createDocumentFragment();
+      const end = Math.min(index + batchSize, total);
+      for (let i = index; i < end; i++) {
+        frag.appendChild(document.importNode(children[i], true));
+      }
+      liveSvg.appendChild(frag);
+      index = end;
+
+      if (index < total) {
+        if (stepDelayMs > 0) {
+          timerId = setTimeout(() => {
+            rafId = requestAnimationFrame(step);
+          }, stepDelayMs);
+        } else {
+          rafId = requestAnimationFrame(step);
+        }
+      }
+    };
+
+    rafId = requestAnimationFrame(step);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (timerId !== null) clearTimeout(timerId);
+    };
+  }, [svg]);
+
+  return <div ref={hostRef} className="bulk-svg-box" />;
 }
 
 interface BulkUploadPanelProps {
@@ -67,11 +143,7 @@ export default function BulkUploadPanel({
             <div key={item.id} className="bulk-card">
               <div className="bulk-card-preview">
                 {item.status === 'done' && item.svg ? (
-                  <div
-                    className="bulk-svg-box"
-                    // eslint-disable-next-line react/no-danger
-                    dangerouslySetInnerHTML={{ __html: item.svg }}
-                  />
+                  <BulkSvgPreview svg={item.svg} />
                 ) : item.status === 'error' ? (
                   <div className="bulk-card-status error">
                     {item.error || 'Failed'}
