@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FitMode } from '@/lib/cloudsvg';
+import { CornerKind, CornerSummary } from '@/lib/cornerDetector';
 
 export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
 
@@ -10,7 +11,7 @@ interface PreviewCanvasProps {
   enhancerBeforeUrl?: string | null;
   enhancedUrl: string | null;
   isEnhancing: boolean;
-  enhanceProgress?: string | null;
+  enhanceProgressPct?: number;
   enhanceUpscale: 1 | 2 | 4;
   enhanceDeblur: number;
   onChangeEnhanceUpscale: (val: 1 | 2 | 4) => void;
@@ -35,6 +36,16 @@ interface PreviewCanvasProps {
   isRemovingBg: boolean;
   onRemoveBackground: () => void;
   onUndoBackground: () => void;
+  leftCollapsed?: boolean;
+  rightCollapsed?: boolean;
+  onToggleLeftCollapse?: () => void;
+  onToggleRightCollapse?: () => void;
+  showCorners?: boolean;
+  onToggleCorners?: () => void;
+  cornerSummary?: CornerSummary;
+  cornerFilter?: 'all' | CornerKind;
+  selectedCornerId?: string | null;
+  onSelectCorner?: (id: string | null) => void;
 }
 
 export default function PreviewCanvas({
@@ -42,7 +53,7 @@ export default function PreviewCanvas({
   enhancerBeforeUrl,
   enhancedUrl,
   isEnhancing,
-  enhanceProgress,
+  enhanceProgressPct = 0,
   enhanceUpscale,
   enhanceDeblur,
   onChangeEnhanceUpscale,
@@ -67,6 +78,16 @@ export default function PreviewCanvas({
   isRemovingBg,
   onRemoveBackground,
   onUndoBackground,
+  leftCollapsed = false,
+  rightCollapsed = false,
+  onToggleLeftCollapse,
+  onToggleRightCollapse,
+  showCorners = false,
+  onToggleCorners,
+  cornerSummary,
+  cornerFilter = 'all',
+  selectedCornerId = null,
+  onSelectCorner,
 }: PreviewCanvasProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const svgLayerRef = useRef<HTMLDivElement>(null);
@@ -110,6 +131,25 @@ export default function PreviewCanvas({
 
   useEffect(() => {
     fitView();
+  }, [fitView, leftCollapsed, rightCollapsed]);
+
+  useEffect(() => {
+    const vp = viewportRef.current;
+    if (!vp) return;
+    let lastW = vp.clientWidth;
+    let lastH = vp.clientHeight;
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const { width, height } = entry.contentRect;
+      if (Math.abs(width - lastW) > 1 || Math.abs(height - lastH) > 1) {
+        lastW = width;
+        lastH = height;
+        fitView();
+      }
+    });
+    ro.observe(vp);
+    return () => ro.disconnect();
   }, [fitView]);
 
   // Progressive fast path-by-path SVG rendering so layers appear drawing live.
@@ -309,15 +349,36 @@ export default function PreviewCanvas({
         onDrop={handleDrop}
       >
         <div className="viewport-topbar" onPointerDown={(e) => e.stopPropagation()}>
-          <div className="mode-badge">
-            {modeLabel}
-            {mode === 'enhance'
-              ? isEnhancing
-                ? ` • ${enhanceProgress || 'Enhancing…'}`
-                : ` • ${enhanceUpscale === 1 ? '1x' : `${enhanceUpscale}x AI`}`
-              : stats && !isConverting && !activeStreamProgress
-                ? ` • ${stats.paths} paths • ${stats.kb} KB`
-                : ''}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {leftCollapsed && onToggleLeftCollapse && (
+              <button
+                type="button"
+                onClick={onToggleLeftCollapse}
+                className="panel-expand-pill"
+                title="Show left panel"
+                aria-label="Show left panel"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="13 17 18 12 13 7" />
+                  <polyline points="6 17 11 12 6 7" />
+                </svg>
+                <span>Left Panel</span>
+              </button>
+            )}
+            <div className="mode-badge">
+              {modeLabel}
+              {mode === 'enhance'
+                ? isEnhancing
+                  ? ' • Enhancing…'
+                  : enhanceUpscale === 1
+                    ? ' • Off'
+                    : hasEnhanced
+                      ? ` • ${enhanceUpscale}x • Already Enhanced`
+                      : ` • ${enhanceUpscale}x AI`
+                : stats && !isConverting && !activeStreamProgress
+                  ? ` • ${stats.paths} paths • ${stats.kb} KB`
+                  : ''}
+            </div>
           </div>
 
           {/* Center Upscale & Deblur Pill in Enhancer Mode */}
@@ -348,97 +409,141 @@ export default function PreviewCanvas({
                   }
                 />
               </label>
+              {isEnhancing && (
+                <div
+                  className="ai-progress-track"
+                  title="Enhancing in background"
+                  aria-label="Enhancing progress"
+                >
+                  <div
+                    className="ai-progress-fill"
+                    style={{ width: `${Math.max(8, enhanceProgressPct)}%` }}
+                  />
+                </div>
+              )}
             </div>
           )}
 
-          {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
-            <div className="analyzing-pill">
-              <span className="analyzing-spinner" />
-              <span>
-                {isConverting
-                  ? 'Analyzing & tracing…'
-                  : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
-              </span>
-            </div>
-          ) : mode === 'enhance' && originalUrl ? (
-            <div className="bg-action-wrap">
-              <button
-                type="button"
-                disabled={isEnhancing || !hasEnhanced}
-                onClick={onDownloadEnhanced}
-                className="bg-action-pill"
-                style={{ cursor: isEnhancing || !hasEnhanced ? 'not-allowed' : 'pointer', background: 'var(--mint)' }}
-              >
-                Download
-              </button>
-              <button
-                type="button"
-                disabled={isEnhancing || isConverting}
-                onClick={onGenerateForEnhanced}
-                className="bg-action-pill action"
-              >
-                {isEnhancing ? 'Enhancing…' : 'Use this as SVG'}
-              </button>
-            </div>
-          ) : originalUrl && hasTransparency !== null ? (
-            <div className="bg-action-wrap">
-              {fitMode === 'pixel' && svg && (
-                <>
-                  <div className="segmented mini-pill">
-                    <button
-                      type="button"
-                      className={seamFix ? 'active' : ''}
-                      onClick={() => onChangeSeamFix(true)}
-                      title="Fill sub-pixel hairline gaps seamlessly"
-                    >
-                      Seamless
-                    </button>
-                    <button
-                      type="button"
-                      className={!seamFix ? 'active' : ''}
-                      onClick={() => onChangeSeamFix(false)}
-                      title="Normal raw pixel paths"
-                    >
-                      Raw
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onToggleHighlightPixels}
-                    className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
-                    style={{ cursor: 'pointer' }}
-                  >
-                    {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
-                  </button>
-                </>
-              )}
-              {bgRemoved ? (
-                <div className="bg-action-pill removed">
-                  <span>BG Removed</span>
-                  <button
-                    type="button"
-                    onClick={onUndoBackground}
-                    className="bg-pill-btn"
-                  >
-                    Undo
-                  </button>
-                </div>
-              ) : hasTransparency ? (
-                <div className="bg-action-pill muted">
-                  <span>No Background Available</span>
-                </div>
-              ) : (
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
+              <div className="analyzing-pill">
+                <span className="analyzing-spinner" />
+                <span>
+                  {isConverting
+                    ? 'Analyzing & tracing…'
+                    : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
+                </span>
+              </div>
+            ) : mode === 'enhance' && originalUrl ? (
+              <div className="bg-action-wrap">
                 <button
                   type="button"
-                  disabled={isRemovingBg}
-                  onClick={onRemoveBackground}
+                  disabled={isEnhancing || !hasEnhanced}
+                  onClick={onDownloadEnhanced}
+                  className="bg-action-pill"
+                  style={{ cursor: isEnhancing || !hasEnhanced ? 'not-allowed' : 'pointer', background: 'var(--mint)' }}
+                >
+                  Download
+                </button>
+                <button
+                  type="button"
+                  disabled={isEnhancing || isConverting}
+                  onClick={onGenerateForEnhanced}
                   className="bg-action-pill action"
                 >
-                  {isRemovingBg ? 'Removing BG…' : 'Remove Background'}
+                  {isEnhancing ? 'Enhancing…' : 'Use this as SVG'}
                 </button>
-              )}
-            </div>
-          ) : null}
+              </div>
+            ) : originalUrl && hasTransparency !== null ? (
+              <div className="bg-action-wrap">
+                {mode === 'outlines' && svg && onToggleCorners && (
+                  <button
+                    type="button"
+                    onClick={onToggleCorners}
+                    className={`bg-action-pill ${showCorners ? 'removed' : ''}`}
+                    style={{
+                      cursor: 'pointer',
+                      background: showCorners ? 'var(--yellow)' : '#fff',
+                      color: 'var(--ink)',
+                    }}
+                    title="Highlight geometric corners in outlines"
+                  >
+                    {showCorners ? 'Corners: ON' : 'Corners'}
+                  </button>
+                )}
+                {fitMode === 'pixel' && svg && (
+                  <>
+                    <div className="segmented mini-pill">
+                      <button
+                        type="button"
+                        className={seamFix ? 'active' : ''}
+                        onClick={() => onChangeSeamFix(true)}
+                        title="Fill sub-pixel hairline gaps seamlessly"
+                      >
+                        Seamless
+                      </button>
+                      <button
+                        type="button"
+                        className={!seamFix ? 'active' : ''}
+                        onClick={() => onChangeSeamFix(false)}
+                        title="Normal raw pixel paths"
+                      >
+                        Raw
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onToggleHighlightPixels}
+                      className={`bg-action-pill ${highlightPixels ? 'removed' : ''}`}
+                      style={{ cursor: 'pointer' }}
+                    >
+                      {highlightPixels ? 'Unhighlight Pixels' : 'Highlight Pixels'}
+                    </button>
+                  </>
+                )}
+                {bgRemoved ? (
+                  <div className="bg-action-pill removed">
+                    <span>BG Removed</span>
+                    <button
+                      type="button"
+                      onClick={onUndoBackground}
+                      className="bg-pill-btn"
+                    >
+                      Undo
+                    </button>
+                  </div>
+                ) : hasTransparency ? (
+                  <div className="bg-action-pill muted">
+                    <span>No Background Available</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={isRemovingBg}
+                    onClick={onRemoveBackground}
+                    className="bg-action-pill action"
+                  >
+                    {isRemovingBg ? 'Removing BG…' : 'Remove Background'}
+                  </button>
+                )}
+              </div>
+            ) : null}
+            {rightCollapsed && onToggleRightCollapse && (
+              <button
+                type="button"
+                onClick={onToggleRightCollapse}
+                className="panel-expand-pill"
+                title="Show right panel"
+                aria-label="Show right panel"
+              >
+                <span>Right Panel</span>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="11 17 6 12 11 7" />
+                  <polyline points="18 17 13 12 18 7" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="zoom-readout">{Math.round(scale * 100)}%</div>
@@ -508,6 +613,96 @@ export default function PreviewCanvas({
                 fitMode === 'pixel' && !highlightPixels ? 'crisp' : ''
               } ${fitMode === 'pixel' && highlightPixels ? 'highlight-pixels' : ''}`}
             />
+            {mode === 'outlines' &&
+              showCorners &&
+              cornerSummary &&
+              cornerSummary.corners.length > 0 && (
+                <svg
+                  className="corner-overlay"
+                  viewBox={`${cornerSummary.viewBox.minX} ${cornerSummary.viewBox.minY} ${cornerSummary.viewBox.width} ${cornerSummary.viewBox.height}`}
+                  preserveAspectRatio="none"
+                >
+                  {cornerSummary.corners.map((c) => {
+                    const matchesFilter =
+                      cornerFilter === 'all' || c.kind === cornerFilter;
+                    const isSelected = selectedCornerId === c.id;
+                    const isActive = selectedCornerId
+                      ? isSelected
+                      : matchesFilter;
+                    const color =
+                      c.kind === 'sharp'
+                        ? '#f43f5e'
+                        : c.kind === 'right'
+                          ? '#f59e0b'
+                          : c.kind === 'tight'
+                            ? '#8b5cf6'
+                            : '#2563eb';
+                    const r = isSelected
+                      ? Math.max(4, 6 / Math.sqrt(scale))
+                      : Math.max(2.5, 4 / Math.sqrt(scale));
+                    const strokeW = Math.max(1, 1.8 / Math.sqrt(scale));
+
+                    return (
+                      <g
+                        key={c.id}
+                        className={`corner-marker ${isActive ? 'active' : 'dimmed'}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectCorner?.(isSelected ? null : c.id);
+                        }}
+                      >
+                        <title>
+                          {c.kind === 'right'
+                            ? '90° Angle'
+                            : c.kind === 'sharp'
+                              ? `Pointed (${c.angleDeg}°)`
+                              : c.kind === 'tight'
+                                ? `Tight Curve (R ${c.radiusPx}px)`
+                                : `Wide Curve (R ${c.radiusPx}px)`}
+                        </title>
+                        {isSelected && (
+                          <circle
+                            cx={c.x}
+                            cy={c.y}
+                            r={r * 1.9}
+                            fill="none"
+                            stroke="#101828"
+                            strokeWidth={strokeW * 1.4}
+                          />
+                        )}
+                        {c.kind === 'sharp' ? (
+                          <polygon
+                            points={`${c.x},${c.y - r * 1.25} ${c.x + r * 1.25},${c.y} ${c.x},${c.y + r * 1.25} ${c.x - r * 1.25},${c.y}`}
+                            fill={color}
+                            stroke="#101828"
+                            strokeWidth={strokeW}
+                          />
+                        ) : c.kind === 'right' ? (
+                          <rect
+                            x={c.x - r}
+                            y={c.y - r}
+                            width={r * 2}
+                            height={r * 2}
+                            rx={r * 0.2}
+                            fill={color}
+                            stroke="#101828"
+                            strokeWidth={strokeW}
+                          />
+                        ) : (
+                          <circle
+                            cx={c.x}
+                            cy={c.y}
+                            r={r}
+                            fill={color}
+                            stroke="#101828"
+                            strokeWidth={strokeW}
+                          />
+                        )}
+                      </g>
+                    );
+                  })}
+                </svg>
+              )}
             <div
               className="compare-divider"
               title="Drag to compare"

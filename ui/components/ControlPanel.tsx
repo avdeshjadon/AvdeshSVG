@@ -21,6 +21,7 @@ interface ControlPanelProps {
   onConvertNow: () => void;
   isConverting: boolean;
   hasImage: boolean;
+  onToggleCollapse?: () => void;
 }
 
 function TuneSlider({
@@ -96,6 +97,7 @@ export default function ControlPanel({
   onConvertNow,
   isConverting,
   hasImage,
+  onToggleCollapse,
 }: ControlPanelProps) {
   const clustering = options.clustering ?? 'color-cluster';
   const hierarchical = options.hierarchical ?? 'stacked';
@@ -114,20 +116,18 @@ export default function ControlPanel({
           padding: '10px 14px',
           borderBottom: '1.5px solid var(--line)',
           display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
+          flexDirection: 'column',
+          gap: '10px',
         }}
       >
-        <label className="check-label">
-          <input
-            type="checkbox"
-            checked={autoConvert}
-            onChange={(e) => onToggleAutoConvert(e.target.checked)}
-          />
-          Auto-update
-        </label>
-        <div className="inline-row">
+        {/* Row 1: Reset & Vectorize side by side */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '8px',
+          }}
+        >
           <button
             type="button"
             onClick={() => onChange({ ...DEFAULT_OPTIONS })}
@@ -144,6 +144,46 @@ export default function ControlPanel({
           >
             {isConverting ? 'Tracing…' : 'Vectorize'}
           </button>
+        </div>
+
+        {/* Row 2: Sidebar collapse (left) & Auto-update toggle (right) */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+          }}
+        >
+          <div>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className="panel-collapse-btn"
+                title="Minimize right sidebar"
+                aria-label="Minimize right sidebar"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="13 17 18 12 13 7" />
+                  <polyline points="6 17 11 12 6 7" />
+                </svg>
+              </button>
+            )}
+          </div>
+
+          <label className="toggle-wrap">
+            <span>Auto-update</span>
+            <input
+              type="checkbox"
+              checked={autoConvert}
+              onChange={(e) => onToggleAutoConvert(e.target.checked)}
+              style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
+            />
+            <span className={`toggle-switch ${autoConvert ? 'on' : ''}`}>
+              <span className="toggle-knob" />
+            </span>
+          </label>
         </div>
       </div>
 

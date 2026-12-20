@@ -1,13 +1,22 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import AiToolsPanel from '@/components/AiToolsPanel';
 import ControlPanel from '@/components/ControlPanel';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
-import { aiEnhanceImage, clearAiCache } from '@/lib/aiEnhancer';
+import {
+  EnhanceJobState,
+  clearAiCache,
+  computeImageHash,
+  enqueueBackgroundEnhance,
+  getEnhanceJobState,
+  renderEnhancedFromCache,
+  subscribeEnhanceJobs,
+} from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
+import { CornerKind, detectSvgCorners } from '@/lib/cornerDetector';
 import {
   DEFAULT_OPTIONS,
   VISUAL_PRESETS,
@@ -63,8 +72,12 @@ export default function Home() {
   const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
   const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
   const [usingEnhanced, setUsingEnhanced] = useState<boolean>(false);
-  const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
-  const [enhanceProgress, setEnhanceProgress] = useState<string | null>(null);
+  const [activeImageHash, setActiveImageHash] = useState<string | null>(null);
+  const enhanceJob = useSyncExternalStore<EnhanceJobState>(
+    subscribeEnhanceJobs,
+    () => getEnhanceJobState(activeImageHash),
+    () => ({ status: 'idle', progress: 0 })
+  );
   const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
   const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
   const [imageSize, setImageSize] = useState<{
@@ -73,6 +86,11 @@ export default function Home() {
   } | null>(null);
 
   const [viewMode, setViewMode] = useState<ViewportMode>('compare');
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
+  const [showCorners, setShowCorners] = useState<boolean>(false);
+  const [cornerFilter, setCornerFilter] = useState<'all' | CornerKind>('all');
+  const [selectedCornerId, setSelectedCornerId] = useState<string | null>(null);
   const [showEditor, setShowEditor] = useState<boolean>(false);
   const [canvasBg, setCanvasBg] = useState<CanvasBg>('checker');
   const [hasTransparency, setHasTransparency] = useState<boolean | null>(null);
@@ -123,7 +141,6 @@ export default function Home() {
     };
     img.src = url;
 
-    clearAiCache();
     setFileName(baseName);
     setRawImageBytes(buffer);
     setImageBytes(buffer);
@@ -140,6 +157,14 @@ export default function Home() {
       return url;
     });
     setOriginalUrl(url);
+
+    // Immediately start background AI enhancement & session caching for this image
+    computeImageHash(buffer)
+      .then((hash) => {
+        setActiveImageHash(hash);
+        return enqueueBackgroundEnhance(hash, buffer);
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -193,30 +218,26 @@ export default function Home() {
     return () => clearTimeout(timer);
   }, [imageBytes, options, autoConvert, convert]);
 
-  // Run local RealESRGAN_x4plus_anime_6B AI enhancement when Enhancer tab is active
+  // Render 2x/4x preview from session cache as soon as background AI finishes or scale/deblur changes
   useEffect(() => {
-    if (viewMode !== 'enhance' || !rawOriginalUrl || enhanceUpscale <= 1) {
+    if (
+      !activeImageHash ||
+      enhanceJob.status !== 'done' ||
+      enhanceUpscale <= 1
+    ) {
       return;
     }
 
-    const controller = new AbortController();
+    let cancelled = false;
     const timer = setTimeout(async () => {
-      setIsEnhancing(true);
-      setEnhanceProgress('Loading AI…');
       try {
-        const res = await aiEnhanceImage(
-          rawOriginalUrl,
+        const res = await renderEnhancedFromCache(
+          activeImageHash,
           enhanceUpscale as 2 | 4,
-          enhanceDeblur,
-          (done, total) => {
-            if (!controller.signal.aborted) {
-              setEnhanceProgress(`AI ${done}/${total}`);
-            }
-          },
-          controller.signal
+          enhanceDeblur
         );
-        if (controller.signal.aborted) {
-          URL.revokeObjectURL(res.url);
+        if (cancelled || !res) {
+          if (res) URL.revokeObjectURL(res.url);
           return;
         }
         setEnhancedUrl((prev) => {
@@ -225,25 +246,27 @@ export default function Home() {
         });
         setEnhancedBytes(res.bytes);
       } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg !== 'CANCELLED' && !controller.signal.aborted) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
           showToast(msg, true);
         }
-      } finally {
-        if (!controller.signal.aborted) {
-          setIsEnhancing(false);
-          setEnhanceProgress(null);
-        }
       }
-    }, 120);
+    }, 40);
 
     return () => {
-      controller.abort();
+      cancelled = true;
       clearTimeout(timer);
     };
-  }, [viewMode, rawOriginalUrl, originalUrl, enhanceUpscale, enhanceDeblur, showToast]);
+  }, [activeImageHash, enhanceJob.status, enhanceUpscale, enhanceDeblur, originalUrl, showToast]);
 
   const svgInfo = useMemo(() => extractSvgInfo(svg), [svg]);
+  const cornerSummary = useMemo(
+    () =>
+      viewMode === 'outlines' || showCorners
+        ? detectSvgCorners(svg)
+        : undefined,
+    [svg, viewMode, showCorners]
+  );
 
   const stats = useMemo(() => {
     if (!svg) return null;
@@ -368,6 +391,7 @@ export default function Home() {
     setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
+    setActiveImageHash(null);
     setEnhancedBytes(null);
     setUsingEnhanced(false);
     setBgRemoved(false);
@@ -443,8 +467,11 @@ export default function Home() {
 
   const enhanceActive = enhanceUpscale > 1;
   const activeEnhancedUrl = enhanceActive ? enhancedUrl : null;
-  const activeIsEnhancing = enhanceActive ? isEnhancing : false;
-  const activeEnhanceProgress = enhanceActive ? enhanceProgress : null;
+  const isEnhancingNow =
+    enhanceJob.status === 'queued' || enhanceJob.status === 'enhancing';
+  const activeIsEnhancing = enhanceActive ? isEnhancingNow : false;
+  const activeEnhanceProgressPct = enhanceActive ? enhanceJob.progress : 0;
+  const isAlreadyEnhanced = enhanceJob.status === 'done' && Boolean(activeEnhancedUrl);
 
   return (
     <>
@@ -571,14 +598,22 @@ export default function Home() {
         </div>
       </header>
 
-      <main className="layout">
+      <main
+        className={`layout ${leftCollapsed ? 'left-collapsed' : ''} ${
+          rightCollapsed ? 'right-collapsed' : ''
+        }`}
+      >
         {viewMode === 'enhance' ? (
           <AiToolsPanel
             hasImage={Boolean(originalUrl)}
+            isEnhancing={activeIsEnhancing}
+            isAlreadyEnhanced={isAlreadyEnhanced}
+            enhanceProgressPct={activeEnhanceProgressPct}
             onOpenEnhancer={() => {
               if (enhanceUpscale === 1) setEnhanceUpscale(2);
               setViewMode('enhance');
             }}
+            onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
           />
         ) : (
           <PalettePanel
@@ -593,6 +628,18 @@ export default function Home() {
             isRemovingBg={isRemovingBg}
             onRemoveBackground={handleRemoveBackground}
             onUndoBackground={handleUndoBackground}
+            onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
+            isOutlinesMode={viewMode === 'outlines'}
+            showCorners={showCorners}
+            onToggleCorners={() => {
+              setShowCorners((prev) => !prev);
+              setSelectedCornerId(null);
+            }}
+            cornerSummary={cornerSummary}
+            cornerFilter={cornerFilter}
+            onChangeCornerFilter={setCornerFilter}
+            selectedCornerId={selectedCornerId}
+            onSelectCorner={setSelectedCornerId}
           />
         )}
 
@@ -601,7 +648,7 @@ export default function Home() {
           enhancerBeforeUrl={rawOriginalUrl}
           enhancedUrl={activeEnhancedUrl}
           isEnhancing={activeIsEnhancing}
-          enhanceProgress={activeEnhanceProgress}
+          enhanceProgressPct={activeEnhanceProgressPct}
           enhanceUpscale={enhanceUpscale}
           enhanceDeblur={enhanceDeblur}
           onChangeEnhanceUpscale={setEnhanceUpscale}
@@ -628,6 +675,19 @@ export default function Home() {
           isRemovingBg={isRemovingBg}
           onRemoveBackground={handleRemoveBackground}
           onUndoBackground={handleUndoBackground}
+          leftCollapsed={leftCollapsed}
+          rightCollapsed={rightCollapsed}
+          onToggleLeftCollapse={() => setLeftCollapsed((prev) => !prev)}
+          onToggleRightCollapse={() => setRightCollapsed((prev) => !prev)}
+          showCorners={showCorners}
+          onToggleCorners={() => {
+            setShowCorners((prev) => !prev);
+            setSelectedCornerId(null);
+          }}
+          cornerSummary={cornerSummary}
+          cornerFilter={cornerFilter}
+          selectedCornerId={selectedCornerId}
+          onSelectCorner={setSelectedCornerId}
         />
 
             <ControlPanel
@@ -640,6 +700,7 @@ export default function Home() {
               onConvertNow={() => imageBytes && convert(imageBytes, options)}
               isConverting={isConverting}
               hasImage={Boolean(imageBytes)}
+              onToggleCollapse={() => setRightCollapsed((prev) => !prev)}
             />
           </main>
         </>

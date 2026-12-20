@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import ColorBubbles, { ColorStat } from '@/components/ColorBubbles';
+import { CornerKind, CornerSummary } from '@/lib/cornerDetector';
 import { VTracerOptions } from '@/lib/cloudsvg';
 
 export type CanvasBg = 'checker' | 'light' | 'dark';
@@ -18,6 +19,15 @@ interface PalettePanelProps {
   isRemovingBg: boolean;
   onRemoveBackground: () => void;
   onUndoBackground: () => void;
+  onToggleCollapse?: () => void;
+  isOutlinesMode?: boolean;
+  showCorners?: boolean;
+  onToggleCorners?: () => void;
+  cornerSummary?: CornerSummary;
+  cornerFilter?: 'all' | CornerKind;
+  onChangeCornerFilter?: (filter: 'all' | CornerKind) => void;
+  selectedCornerId?: string | null;
+  onSelectCorner?: (id: string | null) => void;
 }
 
 export default function PalettePanel({
@@ -32,8 +42,18 @@ export default function PalettePanel({
   isRemovingBg,
   onRemoveBackground,
   onUndoBackground,
+  onToggleCollapse,
+  isOutlinesMode = false,
+  showCorners = false,
+  onToggleCorners,
+  cornerSummary,
+  cornerFilter = 'all',
+  onChangeCornerFilter,
+  selectedCornerId = null,
+  onSelectCorner,
 }: PalettePanelProps) {
   const [bgOpen, setBgOpen] = useState(true);
+  const [cornersOpen, setCornersOpen] = useState(true);
   const [outputOpen, setOutputOpen] = useState(false);
 
   const update = (patch: Partial<VTracerOptions>) => {
@@ -56,7 +76,23 @@ export default function PalettePanel({
       <div className="accordion">
         <div className="accordion-head" style={{ cursor: 'default' }}>
           <span>Palette</span>
-          <span className="badge">{colorStats.length}</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <span className="badge">{colorStats.length}</span>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className="panel-collapse-btn"
+                title="Minimize sidebars (Full View)"
+                aria-label="Minimize sidebars"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="11 17 6 12 11 7" />
+                  <polyline points="18 17 13 12 18 7" />
+                </svg>
+              </button>
+            )}
+          </div>
         </div>
         <div className="accordion-body">
           {colorStats.length > 0 ? (
@@ -71,6 +107,158 @@ export default function PalettePanel({
           )}
         </div>
       </div>
+
+      {/* 1.5 Corners Section (Outlines Mode) */}
+      {(isOutlinesMode || showCorners) && cornerSummary && (
+        <div className="accordion">
+          <button
+            type="button"
+            className="accordion-head"
+            onClick={() => setCornersOpen((o) => !o)}
+          >
+            <span>Corners</span>
+            <span className="badge">{cornerSummary.corners.length}</span>
+          </button>
+          {cornersOpen && (
+            <div className="accordion-body">
+              {onToggleCorners && (
+                <button
+                  type="button"
+                  onClick={onToggleCorners}
+                  className={`btn small full ${showCorners ? 'primary' : 'ghost'}`}
+                >
+                  {showCorners ? 'Hide Corners on Canvas' : 'Highlight Corners'}
+                </button>
+              )}
+
+              {showCorners && (
+                <>
+                  <div className="corner-filter-grid">
+                    <button
+                      type="button"
+                      className={`corner-chip ${cornerFilter === 'all' && !selectedCornerId ? 'active' : ''}`}
+                      style={{ gridColumn: '1 / -1' }}
+                      onClick={() => {
+                        onChangeCornerFilter?.('all');
+                        onSelectCorner?.(null);
+                      }}
+                    >
+                      <span>All Corners</span>
+                      <span>{cornerSummary.corners.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`corner-chip ${cornerFilter === 'sharp' ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeCornerFilter?.('sharp');
+                        onSelectCorner?.(null);
+                      }}
+                    >
+                      <span className="corner-chip-left">
+                        <span className="corner-dot diamond" style={{ background: '#f43f5e' }} />
+                        <span>Pointed</span>
+                      </span>
+                      <span>{cornerSummary.counts.sharp}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`corner-chip ${cornerFilter === 'right' ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeCornerFilter?.('right');
+                        onSelectCorner?.(null);
+                      }}
+                    >
+                      <span className="corner-chip-left">
+                        <span className="corner-dot square" style={{ background: '#f59e0b' }} />
+                        <span>90°</span>
+                      </span>
+                      <span>{cornerSummary.counts.right}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`corner-chip ${cornerFilter === 'tight' ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeCornerFilter?.('tight');
+                        onSelectCorner?.(null);
+                      }}
+                    >
+                      <span className="corner-chip-left">
+                        <span className="corner-dot" style={{ background: '#8b5cf6' }} />
+                        <span>Tight R</span>
+                      </span>
+                      <span>{cornerSummary.counts.tight}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`corner-chip ${cornerFilter === 'wide' ? 'active' : ''}`}
+                      onClick={() => {
+                        onChangeCornerFilter?.('wide');
+                        onSelectCorner?.(null);
+                      }}
+                    >
+                      <span className="corner-chip-left">
+                        <span className="corner-dot" style={{ background: '#2563eb' }} />
+                        <span>Wide R</span>
+                      </span>
+                      <span>{cornerSummary.counts.wide}</span>
+                    </button>
+                  </div>
+
+                  <div className="corner-list">
+                    {cornerSummary.corners
+                      .filter((c) => cornerFilter === 'all' || c.kind === cornerFilter)
+                      .slice(0, 120)
+                      .map((c) => {
+                        const isSel = selectedCornerId === c.id;
+                        const label =
+                          c.kind === 'right'
+                            ? '90° Angle'
+                            : c.kind === 'sharp'
+                              ? `Pointed (${c.angleDeg}°)`
+                              : c.kind === 'tight'
+                                ? 'Tight Curve'
+                                : 'Wide Curve';
+                        const color =
+                          c.kind === 'sharp'
+                            ? '#f43f5e'
+                            : c.kind === 'right'
+                              ? '#f59e0b'
+                              : c.kind === 'tight'
+                                ? '#8b5cf6'
+                                : '#2563eb';
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className={`corner-item ${isSel ? 'selected' : ''}`}
+                            onClick={() => onSelectCorner?.(isSel ? null : c.id)}
+                          >
+                            <span className="corner-chip-left">
+                              <span
+                                className={`corner-dot ${
+                                  c.kind === 'sharp'
+                                    ? 'diamond'
+                                    : c.kind === 'right'
+                                      ? 'square'
+                                      : ''
+                                }`}
+                                style={{ background: color }}
+                              />
+                              <span style={{ fontWeight: 700 }}>{label}</span>
+                            </span>
+                            <span className="corner-item-meta">
+                              {c.radiusPx !== null ? `R ${c.radiusPx}px` : `${c.angleDeg}°`}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 2. Background Section (collapsible) */}
       <div className="accordion">

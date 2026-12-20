@@ -4,6 +4,15 @@
   .layout {
     grid-template-columns: 248px minmax(0, 1fr) 280px;
   }
+  .layout.left-collapsed {
+    grid-template-columns: minmax(0, 1fr) 280px;
+  }
+  .layout.right-collapsed {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+  .layout.left-collapsed.right-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+  }
   .brand {
     min-width: 0;
   }
