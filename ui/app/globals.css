@@ -257,20 +257,24 @@ button:not(:disabled):active {
 .compare-divider .divider-handle {
   position: absolute;
   top: 50%;
-  left: -8px;
-  width: 34px;
-  height: 34px;
-  transform: translateY(-50%);
-  border: 2px solid var(--ink);
+  left: 50%;
+  width: var(--knob-size, 34px);
+  height: var(--knob-size, 34px);
+  transform: translate(-50%, -50%);
+  border: clamp(1.2px, calc(var(--knob-size, 34px) * 0.06), 2px) solid var(--ink);
   border-radius: 999px;
   background: var(--yellow);
-  box-shadow: 2px 2px 0 var(--ink);
+  box-shadow:
+    clamp(1px, calc(var(--knob-size, 34px) * 0.06), 2px)
+    clamp(1px, calc(var(--knob-size, 34px) * 0.06), 2px)
+    0 var(--ink);
   pointer-events: auto;
   cursor: ew-resize;
   display: grid;
   place-items: center;
-  font-size: 12px;
+  font-size: calc(var(--knob-size, 34px) * 0.35);
   font-weight: 900;
+  line-height: 1;
   user-select: none;
 }
 .viewport[data-mode="compare"] .compare-divider,

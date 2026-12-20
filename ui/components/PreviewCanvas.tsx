@@ -349,7 +349,14 @@ export default function PreviewCanvas({
         className={`viewport ${isDraggingStage ? 'dragging' : ''}`}
         data-mode={mode}
         data-bg={canvasBg}
-        style={{ '--split': `${split}%` } as React.CSSProperties}
+        style={
+          {
+            '--split': `${split}%`,
+            '--knob-size': `${Math.round(
+              Math.min(36, Math.max(12, Math.min(stageW * scale, stageH * scale) * 0.14))
+            )}px`,
+          } as React.CSSProperties
+        }
         onWheel={handleWheel}
         onPointerDown={handleStagePointerDown}
         onPointerMove={handleStagePointerMove}
