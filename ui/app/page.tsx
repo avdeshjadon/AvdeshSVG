@@ -37,6 +37,14 @@ export interface ColorStat {
   weight: number;
 }
 
+interface HistorySnapshot {
+  options: VTracerOptions;
+  activePreset: VisualPresetId | null;
+  svg: string | null;
+  outlineSvg: string | null;
+  canvasBg: CanvasBg;
+}
+
 function extractSvgInfo(svgText: string | null): {
   colors: ColorStat[];
   pathCount: number;
@@ -114,11 +122,66 @@ export default function Home() {
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
+  const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(
     null
   );
 
   const runCounter = useRef(0);
+  const lastUndoPushRef = useRef<number>(0);
+
+  const pushUndoSnapshot = useCallback(
+    (coalesce = false) => {
+      const now = performance.now();
+      if (coalesce && now - lastUndoPushRef.current < 450) {
+        return;
+      }
+      lastUndoPushRef.current = now;
+      setUndoStack((prev) => {
+        const snap: HistorySnapshot = {
+          options: { ...options, palette: options.palette ? [...options.palette] : [] },
+          activePreset,
+          svg,
+          outlineSvg,
+          canvasBg,
+        };
+        const next = [...prev, snap];
+        return next.length > 40 ? next.slice(next.length - 40) : next;
+      });
+    },
+    [options, activePreset, svg, outlineSvg, canvasBg]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((prev) => {
+      if (prev.length === 0) return prev;
+      const snap = prev[prev.length - 1];
+      setOptions(snap.options);
+      setActivePreset(snap.activePreset);
+      setCanvasBg(snap.canvasBg);
+      if (snap.svg !== null) setSvg(snap.svg);
+      if (snap.outlineSvg !== null) setOutlineSvg(snap.outlineSvg);
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        const type = (e.target as HTMLInputElement | null)?.type;
+        if (tag === 'TEXTAREA' || (tag === 'INPUT' && type !== 'range' && type !== 'checkbox')) {
+          return;
+        }
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [undoStack.length, handleUndo]);
 
   const showToast = useCallback((msg: string, isError = false) => {
     setToast({ msg, isError });
@@ -161,6 +224,7 @@ export default function Home() {
     setSelectedCornerId(null);
     setOutlineSvg(null);
     setOutlineIsNeural(false);
+    setUndoStack([]);
     setRawImageBytes(buffer);
     setImageBytes(buffer);
     setBgRemoved(false);
@@ -358,6 +422,7 @@ export default function Home() {
           (c) => cornerFilter === 'all' || c.kind === cornerFilter
         );
     if (targets.length === 0) return;
+    pushUndoSnapshot(false);
     const nextSvg = applyCornerRadiusToSvg(baseSvg, targets, cornerRadius);
     if (viewMode === 'outlines') {
       setOutlineSvg(nextSvg);
@@ -377,23 +442,32 @@ export default function Home() {
   const handleSelectPreset = (id: VisualPresetId) => {
     const found = VISUAL_PRESETS.find((p) => p.id === id);
     if (!found) return;
+    pushUndoSnapshot(false);
     setActivePreset(id);
     setOptions({ ...DEFAULT_OPTIONS, ...found.options });
   };
 
   const handleOptionsChange = (next: VTracerOptions) => {
+    pushUndoSnapshot(true);
     setActivePreset(null);
     setOptions(next);
   };
 
   const handleReplaceColor = (oldColor: string, newColor: string) => {
     if (!svg) return;
+    pushUndoSnapshot(false);
     const escaped = oldColor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const updated = svg.replace(
       new RegExp(`fill="${escaped}"`, 'gi'),
       `fill="${newColor}"`
     );
     setSvg(updated);
+  };
+
+  const handleCanvasBgChange = (nextBg: CanvasBg) => {
+    if (nextBg === canvasBg) return;
+    pushUndoSnapshot(false);
+    setCanvasBg(nextBg);
   };
 
   const handleDownload = () => {
@@ -488,6 +562,7 @@ export default function Home() {
       return null;
     });
     setFileName('vector');
+    setUndoStack([]);
     setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
@@ -695,6 +770,16 @@ export default function Home() {
 
           <button
             type="button"
+            disabled={undoStack.length === 0}
+            onClick={handleUndo}
+            className="btn ghost"
+            title="Undo last palette or tool change (Cmd/Ctrl + Z)"
+          >
+            Undo
+          </button>
+
+          <button
+            type="button"
             onClick={handleResetAll}
             className="btn danger"
             title="Reset image, SVG, and all settings"
@@ -749,7 +834,7 @@ export default function Home() {
             colorStats={svgInfo.colors}
             onReplaceColor={handleReplaceColor}
             canvasBg={canvasBg}
-            onChangeCanvasBg={setCanvasBg}
+            onChangeCanvasBg={handleCanvasBgChange}
             hasTransparency={hasTransparency}
             bgRemoved={bgRemoved}
             isRemovingBg={isRemovingBg}
@@ -788,9 +873,10 @@ export default function Home() {
           highlightPixels={highlightPixels}
           onToggleHighlightPixels={() => setHighlightPixels((prev) => !prev)}
           seamFix={options.seamFix ?? true}
-          onChangeSeamFix={(val) =>
-            setOptions((prev) => ({ ...prev, seamFix: val }))
-          }
+          onChangeSeamFix={(val) => {
+            pushUndoSnapshot(false);
+            setOptions((prev) => ({ ...prev, seamFix: val }));
+          }}
           canvasBg={canvasBg}
           isConverting={isConverting}
           onFileSelect={handleFile}
