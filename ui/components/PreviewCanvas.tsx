@@ -4,21 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FitMode } from '@/lib/cloudsvg';
 import { CornerKind, CornerSummary } from '@/lib/cornerDetector';
 
-export type ViewportMode = 'compare' | 'vector' | 'outlines' | 'enhance';
+export type ViewportMode = 'compare' | 'vector' | 'outlines';
 
 interface PreviewCanvasProps {
   originalUrl: string | null;
-  enhancerBeforeUrl?: string | null;
-  enhancedUrl: string | null;
-  isEnhancing: boolean;
-  enhanceProgressPct?: number;
-  enhanceUpscale: 1 | 2 | 4;
-  enhanceDeblur: number;
-  onChangeEnhanceUpscale: (val: 1 | 2 | 4) => void;
-  onChangeEnhanceDeblur: (val: number) => void;
-  onGenerateForEnhanced: () => void;
-  onDownloadEnhanced: () => void;
-  hasEnhanced: boolean;
   imageSize: { width: number; height: number } | null;
   svg: string | null;
   mode: ViewportMode;
@@ -50,17 +39,6 @@ interface PreviewCanvasProps {
 
 export default function PreviewCanvas({
   originalUrl,
-  enhancerBeforeUrl,
-  enhancedUrl,
-  isEnhancing,
-  enhanceProgressPct = 0,
-  enhanceUpscale,
-  enhanceDeblur,
-  onChangeEnhanceUpscale,
-  onChangeEnhanceDeblur,
-  onGenerateForEnhanced,
-  onDownloadEnhanced,
-  hasEnhanced,
   imageSize,
   svg,
   mode,
@@ -323,9 +301,7 @@ export default function PreviewCanvas({
       ? 'Compare'
       : mode === 'vector'
         ? 'Vector'
-        : mode === 'enhance'
-          ? 'Before / After'
-          : 'Outlines';
+        : 'Outlines';
 
   const activeStreamProgress = svg ? streamProgress : null;
 
@@ -386,60 +362,16 @@ export default function PreviewCanvas({
                 <span>Left Panel</span>
               </button>
             )}
-            {mode !== 'enhance' && (
-              <div className="mode-badge">
-                {modeLabel}
-                {stats && !isConverting && !activeStreamProgress
-                  ? ` • ${stats.paths} paths • ${stats.kb} KB`
-                  : ''}
-              </div>
-            )}
-            {/* Left-aligned Upscale & Deblur Pill in Enhancer Mode */}
-            {mode === 'enhance' && originalUrl && (
-              <div className="enhancer-center-pill">
-                <div className="segmented mini-pill">
-                  {([1, 2, 4] as const).map((scaleVal) => (
-                    <button
-                      key={scaleVal}
-                      type="button"
-                      className={enhanceUpscale === scaleVal ? 'active' : ''}
-                      onClick={() => onChangeEnhanceUpscale(scaleVal)}
-                    >
-                      {scaleVal === 1 ? 'Off' : `${scaleVal}x`}
-                    </button>
-                  ))}
-                </div>
-                <label className="enhancer-deblur-wrap" title="Deblur / Sharpen">
-                  <span>Deblur</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    step={5}
-                    value={Math.round(enhanceDeblur * 100)}
-                    onChange={(e) =>
-                      onChangeEnhanceDeblur(Number(e.target.value) / 100)
-                    }
-                  />
-                </label>
-                {isEnhancing && (
-                  <div
-                    className="ai-progress-track"
-                    title="Enhancing in background"
-                    aria-label="Enhancing progress"
-                  >
-                    <div
-                      className="ai-progress-fill"
-                      style={{ width: `${Math.max(8, enhanceProgressPct)}%` }}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
+            <div className="mode-badge">
+              {modeLabel}
+              {stats && !isConverting && !activeStreamProgress
+                ? ` • ${stats.paths} paths • ${stats.kb} KB`
+                : ''}
+            </div>
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {(isConverting || activeStreamProgress) && mode !== 'enhance' ? (
+            {isConverting || activeStreamProgress ? (
               <div className="analyzing-pill">
                 <span className="analyzing-spinner" />
                 <span>
@@ -447,26 +379,6 @@ export default function PreviewCanvas({
                     ? 'Analyzing & tracing…'
                     : `Drawing paths ${activeStreamProgress?.shown} / ${activeStreamProgress?.total}`}
                 </span>
-              </div>
-            ) : mode === 'enhance' && originalUrl ? (
-              <div className="bg-action-wrap">
-                <button
-                  type="button"
-                  disabled={isEnhancing || !hasEnhanced}
-                  onClick={onDownloadEnhanced}
-                  className="bg-action-pill"
-                  style={{ cursor: isEnhancing || !hasEnhanced ? 'not-allowed' : 'pointer', background: 'var(--mint)' }}
-                >
-                  Download
-                </button>
-                <button
-                  type="button"
-                  disabled={isEnhancing || isConverting}
-                  onClick={onGenerateForEnhanced}
-                  className="bg-action-pill action"
-                >
-                  {isEnhancing ? 'Enhancing…' : 'Use this as SVG'}
-                </button>
               </div>
             ) : originalUrl && hasTransparency !== null ? (
               <div className="bg-action-wrap">
@@ -621,21 +533,9 @@ export default function PreviewCanvas({
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
               className="source-img"
-              src={
-                mode === 'enhance' && enhancerBeforeUrl
-                  ? enhancerBeforeUrl
-                  : originalUrl
-              }
+              src={originalUrl}
               alt="Original"
             />
-            {mode === 'enhance' && (
-              /* eslint-disable-next-line @next/next/no-img-element */
-              <img
-                className="enhanced-img source-img"
-                src={enhancedUrl ?? originalUrl}
-                alt="Enhanced"
-              />
-            )}
             <div
               ref={svgLayerRef}
               className={`svg-layer ${

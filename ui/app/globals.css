@@ -216,9 +216,6 @@ button:not(:disabled):active {
 
 .viewport[data-mode="compare"] .svg-layer { clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="compare"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
-.viewport[data-mode="enhance"] .svg-layer { display: none; }
-.viewport[data-mode="enhance"] .source-img { display: block; clip-path: inset(0 calc(100% - var(--split)) 0 0); }
-.viewport[data-mode="enhance"] .enhanced-img { display: block; clip-path: inset(0 0 0 var(--split)); }
 .viewport[data-mode="vector"] .source-img { display: none; }
 .viewport[data-mode="outlines"] .source-img { display: block; opacity: 0.92; clip-path: none; }
 .viewport[data-mode="vector"] .svg-layer, .viewport[data-mode="outlines"] .svg-layer { clip-path: none; }
@@ -277,8 +274,7 @@ button:not(:disabled):active {
   line-height: 1;
   user-select: none;
 }
-.viewport[data-mode="compare"] .compare-divider,
-.viewport[data-mode="enhance"] .compare-divider { display: block; }
+.viewport[data-mode="compare"] .compare-divider { display: block; }
 
 /* Floating bottom-right viewport tools (like VTracer web app) */
 .floating-tools {
@@ -1454,4 +1450,163 @@ input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
   font-weight: 700;
   color: #5a6070;
   flex-shrink: 0;
+}
+
+/* Gemini Logo Remover Modal */
+.gemini-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(16, 20, 28, 0.58);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.gemini-modal {
+  width: min(820px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--panel);
+  border: 2.5px solid var(--ink);
+  border-radius: 18px;
+  box-shadow: 6px 6px 0 var(--ink);
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.gemini-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.gemini-modal-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 900;
+  line-height: 1.2;
+}
+
+.gemini-modal-sub {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.gemini-dropzone {
+  border: 2.5px dashed var(--ink);
+  border-radius: 14px;
+  background: var(--bg);
+  padding: 44px 20px;
+  text-align: center;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.gemini-dropzone:hover,
+.gemini-dropzone.dragging {
+  background: var(--yellow);
+  transform: translate(-1px, -1px);
+}
+
+.gemini-dropzone strong {
+  font-size: 16px;
+  font-weight: 800;
+}
+
+.gemini-dropzone span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.gemini-result-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.gemini-stage-wrap {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg);
+  max-width: 100%;
+}
+
+.gemini-preview-canvas {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.gemini-preview-canvas.pick {
+  cursor: crosshair;
+}
+
+.gemini-badge {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ink);
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 800;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.gemini-badge.good {
+  background: var(--mint);
+}
+
+.gemini-status-line {
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.gemini-status-line .ok {
+  color: #166534;
+}
+
+.gemini-status-line .warn {
+  color: #b45309;
+}
+
+.gemini-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.gemini-error {
+  margin: 0;
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
 }

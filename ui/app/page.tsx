@@ -1,22 +1,13 @@
 
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import AiToolsPanel, { ImageSizeMeta } from '@/components/AiToolsPanel';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BulkUploadPanel, { BulkItem } from '@/components/BulkUploadPanel';
 import ControlPanel from '@/components/ControlPanel';
+import GeminiRemoverModal from '@/components/GeminiRemoverModal';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
-import {
-  EnhanceJobState,
-  clearAiCache,
-  computeImageHash,
-  enqueueBackgroundEnhance,
-  getEnhanceJobState,
-  renderEnhancedFromCache,
-  subscribeEnhanceJobs,
-} from '@/lib/aiEnhancer';
 import { removeEdgeBackground } from '@/lib/background';
 import {
   CornerKind,
@@ -85,21 +76,6 @@ export default function Home() {
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
   const [bgRemoved, setBgRemoved] = useState<boolean>(false);
   const [isRemovingBg, setIsRemovingBg] = useState<boolean>(false);
-  const [enhancedUrl, setEnhancedUrl] = useState<string | null>(null);
-  const [enhancedBytes, setEnhancedBytes] = useState<Uint8Array | null>(null);
-  const [enhancedDimensions, setEnhancedDimensions] = useState<{
-    width: number;
-    height: number;
-  } | null>(null);
-  const [usingEnhanced, setUsingEnhanced] = useState<boolean>(false);
-  const [activeImageHash, setActiveImageHash] = useState<string | null>(null);
-  const enhanceJob = useSyncExternalStore<EnhanceJobState>(
-    subscribeEnhanceJobs,
-    () => getEnhanceJobState(activeImageHash),
-    () => getEnhanceJobState(null)
-  );
-  const [enhanceUpscale, setEnhanceUpscale] = useState<1 | 2 | 4>(2);
-  const [enhanceDeblur, setEnhanceDeblur] = useState<number>(0.2);
   const [imageSize, setImageSize] = useState<{
     width: number;
     height: number;
@@ -121,13 +97,14 @@ export default function Home() {
   const [autoConvert, setAutoConvert] = useState<boolean>(true);
   const [svg, setSvg] = useState<string | null>(null);
   const [outlineSvg, setOutlineSvg] = useState<string | null>(null);
-  const [outlineIsNeural, setOutlineIsNeural] = useState<boolean>(false);
   const [isConverting, setIsConverting] = useState<boolean>(false);
   const [durationMs, setDurationMs] = useState<number | null>(null);
   const [copied, setCopied] = useState<boolean>(false);
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [bulkOpen, setBulkOpen] = useState<boolean>(false);
   const [bulkItems, setBulkItems] = useState<BulkItem[]>([]);
+  const [geminiModalOpen, setGeminiModalOpen] = useState<boolean>(false);
+  const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(
     null
   );
@@ -198,6 +175,7 @@ export default function Home() {
   }, []);
 
   const handleFile = useCallback(async (file: File) => {
+    setLastUploadedFile(file);
     const buffer = new Uint8Array(await file.arrayBuffer());
     const baseName = file.name.replace(/\.[^.]+$/, '') || 'vector';
     const url = URL.createObjectURL(file);
@@ -230,32 +208,16 @@ export default function Home() {
     setShowCorners(false);
     setSelectedCornerId(null);
     setOutlineSvg(null);
-    setOutlineIsNeural(false);
     setUndoStack([]);
     setRawImageBytes(buffer);
     setImageBytes(buffer);
     setBgRemoved(false);
-    setUsingEnhanced(false);
-    setEnhancedBytes(null);
-    setEnhancedDimensions(null);
-    setEnhancedUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
     setSvg(null);
     setRawOriginalUrl((prev) => {
       if (prev) URL.revokeObjectURL(prev);
       return url;
     });
     setOriginalUrl(url);
-
-    // Immediately start background AI enhancement & session caching for this image
-    computeImageHash(buffer)
-      .then((hash) => {
-        setActiveImageHash(hash);
-        return enqueueBackgroundEnhance(hash, buffer);
-      })
-      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -302,51 +264,36 @@ export default function Home() {
 
   useEffect(() => {
     setOutlineSvg(null);
-    setOutlineIsNeural(false);
   }, [imageBytes]);
 
   // Pre-compute clean Outlines in a separate background worker AFTER the main
   // SVG is ready, so Compare/Vector rendering on upload is never cancelled.
   useEffect(() => {
-    if (!imageBytes || !svg) return;
-    const useNeural = Boolean(activeImageHash && enhanceJob.status === 'done');
-    if (outlineSvg && (!useNeural || outlineIsNeural)) return;
+    if (!imageBytes || !svg || outlineSvg) return;
 
     let cancelled = false;
     (async () => {
       try {
-        let targetBytes = imageBytes;
-        let is2x = false;
-        if (useNeural && activeImageHash) {
-          const enhanced = await renderEnhancedFromCache(activeImageHash, 2, 0.25);
-          if (enhanced) {
-            URL.revokeObjectURL(enhanced.url);
-            targetBytes = enhanced.bytes;
-            is2x = true;
-          }
-        }
-        if (cancelled) return;
-        const res = await vectorizeBackgroundBytes(targetBytes, {
+        const res = await vectorizeBackgroundBytes(imageBytes, {
           preset: 'bw',
           clustering: 'bw',
           mode: 'spline',
-          filterSpeckle: is2x ? 6 : 3,
+          filterSpeckle: 3,
           cornerThreshold: 55,
-          lengthThreshold: is2x ? 4.5 : 3.5,
+          lengthThreshold: 3.5,
           maxIterations: 16,
           spliceThreshold: 40,
-          simplify: is2x ? 2.0 : 1.4,
+          simplify: 1.4,
           pathPrecision: 3,
           optimize: 1,
           hybrid: true,
           hybridMax: 165,
           binaryThreshold: 62,
-          adaptiveWindow: is2x ? 35 : 19,
+          adaptiveWindow: 19,
           adaptiveT: 15,
         });
         if (!cancelled) {
           setOutlineSvg(res);
-          setOutlineIsNeural(is2x);
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -359,7 +306,7 @@ export default function Home() {
     return () => {
       cancelled = true;
     };
-  }, [imageBytes, svg, activeImageHash, enhanceJob.status, outlineSvg, outlineIsNeural, viewMode, showToast]);
+  }, [imageBytes, svg, outlineSvg, viewMode, showToast]);
 
   useEffect(() => {
     if (!imageBytes || !autoConvert) return;
@@ -369,48 +316,6 @@ export default function Home() {
     }, 50);
     return () => clearTimeout(timer);
   }, [imageBytes, options, autoConvert, convert]);
-
-  // Render 2x/4x preview from session cache as soon as background AI finishes or scale/deblur changes
-  useEffect(() => {
-    if (
-      !activeImageHash ||
-      enhanceJob.status !== 'done' ||
-      enhanceUpscale <= 1
-    ) {
-      return;
-    }
-
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      try {
-        const res = await renderEnhancedFromCache(
-          activeImageHash,
-          enhanceUpscale as 2 | 4,
-          enhanceDeblur
-        );
-        if (cancelled || !res) {
-          if (res) URL.revokeObjectURL(res.url);
-          return;
-        }
-        setEnhancedUrl((prev) => {
-          if (prev && prev !== originalUrl) URL.revokeObjectURL(prev);
-          return res.url;
-        });
-        setEnhancedBytes(res.bytes);
-        setEnhancedDimensions({ width: res.width, height: res.height });
-      } catch (err) {
-        if (!cancelled) {
-          const msg = err instanceof Error ? err.message : String(err);
-          showToast(msg, true);
-        }
-      }
-    }, 40);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [activeImageHash, enhanceJob.status, enhanceUpscale, enhanceDeblur, originalUrl, showToast]);
 
   const displayedSvg = viewMode === 'outlines' ? outlineSvg : svg;
 
@@ -513,13 +418,13 @@ export default function Home() {
   };
 
   const handleRemoveBackground = async () => {
-    const baseUrl = usingEnhanced && enhancedUrl ? enhancedUrl : rawOriginalUrl;
+    const baseUrl = rawOriginalUrl;
     if (!baseUrl || isRemovingBg) return;
     setIsRemovingBg(true);
     try {
       const { bytes, url } = await removeEdgeBackground(baseUrl);
       setOriginalUrl((prev) => {
-        if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+        if (prev && prev !== rawOriginalUrl) {
           URL.revokeObjectURL(prev);
         }
         return url;
@@ -536,11 +441,11 @@ export default function Home() {
   };
 
   const handleUndoBackground = () => {
-    const baseBytes = usingEnhanced && enhancedBytes ? enhancedBytes : rawImageBytes;
-    const baseUrl = usingEnhanced && enhancedUrl ? enhancedUrl : rawOriginalUrl;
+    const baseBytes = rawImageBytes;
+    const baseUrl = rawOriginalUrl;
     if (!baseBytes || !baseUrl) return;
     setOriginalUrl((prev) => {
-      if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+      if (prev && prev !== rawOriginalUrl) {
         URL.revokeObjectURL(prev);
       }
       return baseUrl;
@@ -553,9 +458,8 @@ export default function Home() {
   const handleResetAll = () => {
     runCounter.current += 1;
     cancelActiveTrace();
-    clearAiCache();
     setOriginalUrl((prev) => {
-      if (prev && prev !== rawOriginalUrl && prev !== enhancedUrl) {
+      if (prev && prev !== rawOriginalUrl) {
         URL.revokeObjectURL(prev);
       }
       return null;
@@ -564,19 +468,12 @@ export default function Home() {
       if (prev) URL.revokeObjectURL(prev);
       return null;
     });
-    setEnhancedUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return null;
-    });
     setFileName('vector');
     setUndoStack([]);
     setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
-    setActiveImageHash(null);
-    setEnhancedBytes(null);
-    setEnhancedDimensions(null);
-    setUsingEnhanced(false);
+    setLastUploadedFile(null);
     setBgRemoved(false);
     setImageSize(null);
     setHasTransparency(null);
@@ -588,64 +485,6 @@ export default function Home() {
     setOptions({ ...DEFAULT_OPTIONS });
     setViewMode('compare');
     showToast('Everything reset');
-  };
-
-  const handleDownloadEnhanced = () => {
-    if (!enhancedUrl) return;
-    const a = document.createElement('a');
-    a.href = enhancedUrl;
-    a.download = 'Cloud SVG.png';
-    a.click();
-  };
-
-  const handleRevertToOriginalImage = () => {
-    if (!rawImageBytes || !rawOriginalUrl) return;
-    cancelActiveTrace();
-    runCounter.current += 1;
-    setSvg(null);
-    setUsingEnhanced(false);
-    setBgRemoved(false);
-    setOriginalUrl(rawOriginalUrl);
-    setImageBytes(rawImageBytes);
-    if (!autoConvert) {
-      convert(rawImageBytes, options);
-    }
-    showToast('Switched back to original image');
-  };
-
-  const handleGenerateForEnhanced = () => {
-    const hasEnhanced = enhanceUpscale > 1 && Boolean(enhancedBytes && enhancedUrl);
-    const targetBytes = hasEnhanced ? enhancedBytes! : imageBytes;
-    if (!targetBytes) return;
-    cancelActiveTrace();
-    runCounter.current += 1;
-    setSvg(null);
-    const nextOpts: VTracerOptions = {
-      ...options,
-      upscale: 1,
-      deblur: 0,
-      ...(hasEnhanced && options.mode !== 'pixel'
-        ? {
-            filterSpeckle: Math.max(
-              options.filterSpeckle ?? 4,
-              enhanceUpscale === 4 ? 8 : 6
-            ),
-            maxIterations: Math.max(options.maxIterations ?? 10, 16),
-          }
-        : {}),
-    };
-    const isSameBytes = targetBytes === imageBytes;
-    if (hasEnhanced && enhancedBytes && enhancedUrl) {
-      setUsingEnhanced(true);
-      setBgRemoved(false);
-      setOriginalUrl(enhancedUrl);
-      setImageBytes(enhancedBytes);
-    }
-    setOptions(nextOpts);
-    setViewMode('compare');
-    if (!autoConvert || isSameBytes) {
-      convert(targetBytes, nextOpts);
-    }
   };
 
   const handleBulkFiles = useCallback(
@@ -736,37 +575,6 @@ export default function Home() {
     setBulkItems([]);
   }, []);
 
-  const enhanceActive = enhanceUpscale > 1;
-  const activeEnhancedUrl = enhanceActive ? enhancedUrl : null;
-  const isEnhancingNow =
-    enhanceJob.status === 'queued' || enhanceJob.status === 'enhancing';
-  const activeIsEnhancing = enhanceActive ? isEnhancingNow : false;
-  const activeEnhanceProgressPct = enhanceActive ? enhanceJob.progress : 0;
-  const isAlreadyEnhanced = enhanceJob.status === 'done' && Boolean(activeEnhancedUrl);
-
-  const formatByteSize = (len: number) =>
-    len >= 1024 * 1024
-      ? `${(len / (1024 * 1024)).toFixed(2)} MB`
-      : `${(len / 1024).toFixed(1)} KB`;
-
-  const beforeSizeInfo: ImageSizeMeta | null =
-    rawImageBytes && imageSize
-      ? {
-          width: imageSize.width,
-          height: imageSize.height,
-          sizeText: formatByteSize(rawImageBytes.length),
-        }
-      : null;
-
-  const afterSizeInfo: ImageSizeMeta | null =
-    enhanceActive && enhancedBytes && enhancedDimensions
-      ? {
-          width: enhancedDimensions.width,
-          height: enhancedDimensions.height,
-          sizeText: formatByteSize(enhancedBytes.length),
-        }
-      : null;
-
   return (
     <>
       <input
@@ -785,6 +593,7 @@ export default function Home() {
         <LandingPage
           onFileSelect={handleFile}
           onOpenEditor={() => setShowEditor(true)}
+          onOpenGeminiRemover={() => setGeminiModalOpen(true)}
         />
       ) : (
         <>
@@ -807,20 +616,6 @@ export default function Home() {
         </button>
 
         <div className="top-actions">
-          {usingEnhanced && (
-            <div className="enhanced-active-pill">
-              <span>You are using enhanced image</span>
-              <button
-                type="button"
-                onClick={handleRevertToOriginalImage}
-                className="enhanced-revert-btn"
-                title="Switch back to original uploaded image"
-              >
-                Original
-              </button>
-            </div>
-          )}
-
           <div className="segmented">
             {(
               [
@@ -842,17 +637,11 @@ export default function Home() {
 
           <button
             type="button"
-            onClick={() =>
-              setViewMode(viewMode === 'enhance' ? 'compare' : 'enhance')
-            }
-            className="btn"
-            style={
-              viewMode === 'enhance'
-                ? { background: 'var(--yellow)' }
-                : undefined
-            }
+            onClick={() => setGeminiModalOpen(true)}
+            className="btn ghost"
+            title="Remove Gemini star watermark from an image"
           >
-            AI
+            ✦ Gemini Remover
           </button>
 
           <button
@@ -916,60 +705,32 @@ export default function Home() {
           rightCollapsed ? 'right-collapsed' : ''
         }`}
       >
-        {viewMode === 'enhance' ? (
-          <AiToolsPanel
-            hasImage={Boolean(originalUrl)}
-            isEnhancing={activeIsEnhancing}
-            isAlreadyEnhanced={isAlreadyEnhanced}
-            enhanceProgressPct={activeEnhanceProgressPct}
-            enhanceUpscale={enhanceUpscale}
-            beforeSize={beforeSizeInfo}
-            afterSize={afterSizeInfo}
-            onOpenEnhancer={() => {
-              if (enhanceUpscale === 1) setEnhanceUpscale(2);
-              setViewMode('enhance');
-            }}
-            onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
-          />
-        ) : (
-          <PalettePanel
-            options={options}
-            onChange={handleOptionsChange}
-            colorStats={svgInfo.colors}
-            onReplaceColor={handleReplaceColor}
-            canvasBg={canvasBg}
-            onChangeCanvasBg={handleCanvasBgChange}
-            hasTransparency={hasTransparency}
-            bgRemoved={bgRemoved}
-            isRemovingBg={isRemovingBg}
-            onRemoveBackground={handleRemoveBackground}
-            onUndoBackground={handleUndoBackground}
-            onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
-            isOutlinesMode={viewMode === 'outlines'}
-            cornerSummary={cornerSummary}
-            cornerFilter={cornerFilter}
-            onChangeCornerFilter={setCornerFilter}
-            selectedCornerId={selectedCornerId}
-            onSelectCorner={setSelectedCornerId}
-            cornerRadius={cornerRadius}
-            onChangeCornerRadius={setCornerRadius}
-            onApplyCornerRadius={handleApplyCornerRadius}
-          />
-        )}
+        <PalettePanel
+          options={options}
+          onChange={handleOptionsChange}
+          colorStats={svgInfo.colors}
+          onReplaceColor={handleReplaceColor}
+          canvasBg={canvasBg}
+          onChangeCanvasBg={handleCanvasBgChange}
+          hasTransparency={hasTransparency}
+          bgRemoved={bgRemoved}
+          isRemovingBg={isRemovingBg}
+          onRemoveBackground={handleRemoveBackground}
+          onUndoBackground={handleUndoBackground}
+          onToggleCollapse={() => setLeftCollapsed((prev) => !prev)}
+          isOutlinesMode={viewMode === 'outlines'}
+          cornerSummary={cornerSummary}
+          cornerFilter={cornerFilter}
+          onChangeCornerFilter={setCornerFilter}
+          selectedCornerId={selectedCornerId}
+          onSelectCorner={setSelectedCornerId}
+          cornerRadius={cornerRadius}
+          onChangeCornerRadius={setCornerRadius}
+          onApplyCornerRadius={handleApplyCornerRadius}
+        />
 
         <PreviewCanvas
           originalUrl={originalUrl}
-          enhancerBeforeUrl={rawOriginalUrl}
-          enhancedUrl={activeEnhancedUrl}
-          isEnhancing={activeIsEnhancing}
-          enhanceProgressPct={activeEnhanceProgressPct}
-          enhanceUpscale={enhanceUpscale}
-          enhanceDeblur={enhanceDeblur}
-          onChangeEnhanceUpscale={setEnhanceUpscale}
-          onChangeEnhanceDeblur={setEnhanceDeblur}
-          onGenerateForEnhanced={handleGenerateForEnhanced}
-          onDownloadEnhanced={handleDownloadEnhanced}
-          hasEnhanced={Boolean(activeEnhancedUrl)}
           imageSize={imageSize}
           svg={displayedSvg}
           mode={viewMode}
@@ -1044,6 +805,13 @@ export default function Home() {
           {toast.msg}
         </div>
       )}
+
+      <GeminiRemoverModal
+        open={geminiModalOpen}
+        onClose={() => setGeminiModalOpen(false)}
+        onGenerateSvg={(cleanFile) => handleFile(cleanFile)}
+        currentImageFile={lastUploadedFile}
+      />
     </>
   );
 }

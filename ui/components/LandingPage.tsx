@@ -5,11 +5,13 @@ import React, { useRef, useState } from 'react';
 interface LandingPageProps {
   onFileSelect: (file: File) => void;
   onOpenEditor: () => void;
+  onOpenGeminiRemover?: () => void;
 }
 
 export default function LandingPage({
   onFileSelect,
   onOpenEditor,
+  onOpenGeminiRemover,
 }: LandingPageProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -60,13 +62,25 @@ export default function LandingPage({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenEditor}
-            className="btn primary"
-          >
-            Open Editor
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            {onOpenGeminiRemover && (
+              <button
+                type="button"
+                onClick={onOpenGeminiRemover}
+                className="btn ghost"
+                title="Remove Gemini star watermark from images"
+              >
+                ✦ Gemini Logo Remover
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onOpenEditor}
+              className="btn primary"
+            >
+              Open Editor
+            </button>
+          </div>
         </header>
 
         {/* Hero + Drag & Drop Card */}
