@@ -4,7 +4,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import BulkUploadPanel, { BulkItem } from '@/components/BulkUploadPanel';
 import ControlPanel from '@/components/ControlPanel';
-import GeminiRemoverModal from '@/components/GeminiRemoverModal';
 import LandingPage from '@/components/LandingPage';
 import PalettePanel, { CanvasBg } from '@/components/PalettePanel';
 import PreviewCanvas, { ViewportMode } from '@/components/PreviewCanvas';
@@ -103,8 +102,6 @@ export default function Home() {
   const [undoStack, setUndoStack] = useState<HistorySnapshot[]>([]);
   const [bulkOpen, setBulkOpen] = useState<boolean>(false);
   const [bulkItems, setBulkItems] = useState<BulkItem[]>([]);
-  const [geminiModalOpen, setGeminiModalOpen] = useState<boolean>(false);
-  const [lastUploadedFile, setLastUploadedFile] = useState<File | null>(null);
   const [toast, setToast] = useState<{ msg: string; isError?: boolean } | null>(
     null
   );
@@ -175,7 +172,6 @@ export default function Home() {
   }, []);
 
   const handleFile = useCallback(async (file: File) => {
-    setLastUploadedFile(file);
     const buffer = new Uint8Array(await file.arrayBuffer());
     const baseName = file.name.replace(/\.[^.]+$/, '') || 'vector';
     const url = URL.createObjectURL(file);
@@ -473,7 +469,6 @@ export default function Home() {
     setShowEditor(false);
     setRawImageBytes(null);
     setImageBytes(null);
-    setLastUploadedFile(null);
     setBgRemoved(false);
     setImageSize(null);
     setHasTransparency(null);
@@ -593,7 +588,6 @@ export default function Home() {
         <LandingPage
           onFileSelect={handleFile}
           onOpenEditor={() => setShowEditor(true)}
-          onOpenGeminiRemover={() => setGeminiModalOpen(true)}
         />
       ) : (
         <>
@@ -634,15 +628,6 @@ export default function Home() {
               </button>
             ))}
           </div>
-
-          <button
-            type="button"
-            onClick={() => setGeminiModalOpen(true)}
-            className="btn ghost"
-            title="Remove Gemini star watermark from an image"
-          >
-            ✦ Gemini Remover
-          </button>
 
           <button
             type="button"
@@ -805,13 +790,6 @@ export default function Home() {
           {toast.msg}
         </div>
       )}
-
-      <GeminiRemoverModal
-        open={geminiModalOpen}
-        onClose={() => setGeminiModalOpen(false)}
-        onGenerateSvg={(cleanFile) => handleFile(cleanFile)}
-        currentImageFile={lastUploadedFile}
-      />
     </>
   );
 }

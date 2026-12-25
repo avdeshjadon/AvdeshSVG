@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 const SITE_TITLE =
-  "cloudSVG — Free PNG, JPG & WebP to SVG Vectorizer & Gemini Logo Remover";
+  "cloudSVG — Free PNG, JPG & WebP to SVG Vectorizer & Raster to Vector Converter";
 const SITE_DESCRIPTION =
-  "Free, 100% private browser-based raster to SVG vector converter and Gemini star watermark remover. Convert PNG, JPG, WebP, GIF, and BMP images into crisp scalable SVG vectors, remove the Gemini sparkle logo pixel-by-pixel, remove backgrounds, edit SVG color palettes, round corners, and batch-export SVGs as ZIP — all locally in your browser with zero uploads.";
+  "Free, 100% private browser-based raster to SVG vector converter. Convert PNG, JPG, WebP, GIF, and BMP images into crisp scalable SVG vectors, remove backgrounds, edit SVG color palettes, round corners, inspect outlines, and batch-export SVGs as ZIP — all locally in your browser with zero uploads.";
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -41,11 +41,6 @@ export const metadata: Metadata = {
     "free SVG vectorizer",
     "online SVG tracer",
     "client-side SVG converter",
-    "Gemini logo remover",
-    "Gemini star remover",
-    "Gemini watermark remover",
-    "Nano Banana watermark remover",
-    "remove Gemini sparkle from image",
     "remove background from image",
     "SVG color palette editor",
     "SVG corner radius editor",
@@ -77,7 +72,7 @@ export const metadata: Metadata = {
         url: "/logo.svg",
         width: 512,
         height: 512,
-        alt: "cloudSVG — Raster to Vector & Gemini Logo Remover",
+        alt: "cloudSVG — Raster to Vector (SVG) Converter",
       },
     ],
   },
@@ -113,8 +108,6 @@ const jsonLd = {
       },
       featureList: [
         "Convert PNG, JPG, WebP, GIF, and BMP to crisp scalable SVG in browser",
-        "Remove Gemini and Nano Banana corner star watermark pixel-by-pixel",
-        "Save cleaned images as lossless PNG or convert directly to SVG",
         "One-click edge background removal for transparent SVGs",
         "Interactive SVG color palette replacement and path outline inspection",
         "Smart SVG corner detection and corner radius rounding",
@@ -135,18 +128,10 @@ const jsonLd = {
         },
         {
           "@type": "Question",
-          name: "How does the Gemini Logo Remover work?",
-          acceptedAnswer: {
-            "@type": "Answer",
-            text: "The built-in Gemini Logo Remover reverses the alpha blend of the corner sparkle star pixel-by-pixel locally in your browser. After removing the star, you can either save the clean lossless PNG or generate an SVG directly.",
-          },
-        },
-        {
-          "@type": "Question",
           name: "Are my images uploaded to a server?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "No. Both SVG vectorization and Gemini watermark removal run 100% locally in your browser. Your images never leave your device.",
+            text: "No. All SVG vectorization, background removal, and editing run 100% locally in your browser. Your images never leave your device.",
           },
         },
       ],
